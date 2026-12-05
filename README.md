@@ -48,10 +48,9 @@ O binário usa `amd64` por padrão. Confira a VPS com `uname -m`. Para `aarch64`
 
 ### Preparar a VPS
 
-A VPS precisa ter Linux com systemd, Bash, OpenSSH acessível aos runners do GitHub e autenticação SSH por senha para `SSH_USER`. O exemplo usa o usuário SSH existente `deploy` e um usuário de serviço dedicado chamado `macunaima`. Use o valor de `PROJECT_PATH` em todos os caminhos do executável e do diretório de trabalho.
+A VPS precisa ter Linux com systemd, Bash, OpenSSH acessível aos runners do GitHub e autenticação SSH por senha para `SSH_USER`. O usuário existente `deploy` recebe o binário por SSH e executa o bot pelo systemd. Use o valor de `PROJECT_PATH` nos caminhos do executável e do diretório de trabalho.
 
 ```bash
-sudo useradd --system --no-create-home --shell /usr/sbin/nologin macunaima
 sudo install -d -m 0755 -o deploy /opt/bots/macunaima
 sudo touch /etc/macunaima.env
 sudo chown root:root /etc/macunaima.env
@@ -76,7 +75,7 @@ After=network-online.target
 [Service]
 Type=notify
 NotifyAccess=main
-User=macunaima
+User=deploy
 WorkingDirectory=/opt/bots/macunaima
 EnvironmentFile=/etc/macunaima.env
 ExecStart=/opt/bots/macunaima/macunaima
