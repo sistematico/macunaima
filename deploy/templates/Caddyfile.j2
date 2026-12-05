@@ -1,0 +1,11 @@
+bots.paxa.dev {
+	redir /macunaima /macunaima/ 308
+
+	handle /macunaima/* {
+		reverse_proxy 127.0.0.1:18080
+	}
+
+	handle {
+		respond 404
+	}
+}

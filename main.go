@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -35,11 +36,15 @@ func run(ctx context.Context) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	username, err := telegramUsername(ctx, client, token)
+	bot, err := telegramIdentity(ctx, client, token)
 	if err != nil {
 		return err
 	}
-	log.Printf("Autenticação no Telegram confirmada para @%s", username)
+	log.Printf("Autenticação no Telegram confirmada para @%s", bot.Username)
+
+	if addr := strings.TrimSpace(os.Getenv("DASHBOARD_ADDR")); addr != "" {
+		return runDashboard(ctx, addr, client, token, bot)
+	}
 	if err := notifyReady(); err != nil {
 		return fmt.Errorf("falha ao sinalizar prontidão ao systemd: %w", err)
 	}
@@ -47,35 +52,48 @@ func run(ctx context.Context) error {
 	return nil
 }
 
-func telegramUsername(ctx context.Context, client *http.Client, token string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.telegram.org/bot"+url.PathEscape(token)+"/getMe", nil)
+type telegramBot struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+}
+
+func telegramIdentity(ctx context.Context, client *http.Client, token string) (telegramBot, error) {
+	var bot telegramBot
+	err := telegramGet(ctx, client, token, "getMe", nil, &bot)
+	if err == nil && (bot.ID <= 0 || bot.Username == "") {
+		err = errors.New("a API do Telegram não confirmou a identidade do bot")
+	}
+	return bot, err
+}
+
+func telegramGet(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
+	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/bot" + token + "/" + method, RawQuery: params.Encode()}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return "", fmt.Errorf("falha ao preparar a solicitação ao Telegram")
+		return errors.New("falha ao preparar a solicitação ao Telegram")
 	}
 	response, err := client.Do(request)
 	if err != nil {
 		// O erro HTTP pode incluir a URL com o token.
-		return "", fmt.Errorf("falha ao conectar à API do Telegram")
+		return errors.New("falha ao conectar à API do Telegram")
 	}
 	defer response.Body.Close()
 
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("a API do Telegram retornou HTTP %d ao validar o bot", response.StatusCode)
+		return fmt.Errorf("a API do Telegram retornou HTTP %d em %s", response.StatusCode, method)
 	}
 
-	var bot struct {
+	body := struct {
 		OK     bool `json:"ok"`
-		Result struct {
-			Username string `json:"username"`
-		} `json:"result"`
+		Result any  `json:"result"`
+	}{Result: result}
+	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+		return errors.New("resposta inválida da API do Telegram")
 	}
-	if err := json.NewDecoder(response.Body).Decode(&bot); err != nil {
-		return "", fmt.Errorf("resposta inválida da API do Telegram")
+	if !body.OK || body.Result == nil {
+		return errors.New("a API do Telegram recusou a solicitação")
 	}
-	if !bot.OK || bot.Result.Username == "" {
-		return "", fmt.Errorf("a API do Telegram não confirmou a identidade do bot")
-	}
-	return bot.Result.Username, nil
+	return nil
 }
 
 func notifyReady() error {

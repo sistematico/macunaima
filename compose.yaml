@@ -1,0 +1,36 @@
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Containerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Defina BOT_TOKEN no arquivo .env}
+      DASHBOARD_ADDR: 0.0.0.0:8080
+      DASHBOARD_USER: ${DASHBOARD_USER:-admin}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Defina DASHBOARD_PASSWORD no arquivo .env}
+      DATABASE_URL: postgres://macunaima@postgres:5432/macunaima?sslmode=disable
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  postgres:
+    image: docker.io/library/postgres:16-alpine
+    restart: on-failure
+    environment:
+      POSTGRES_DB: macunaima
+      POSTGRES_USER: macunaima
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no arquivo .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "macunaima", "-d", "macunaima"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres-data:

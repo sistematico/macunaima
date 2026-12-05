@@ -14,7 +14,7 @@ func (f telegramTransportFunc) RoundTrip(request *http.Request) (*http.Response,
 	return f(request)
 }
 
-func TestTelegramUsername(t *testing.T) {
+func TestTelegramIdentity(t *testing.T) {
 	const token = "123:token-de-teste"
 
 	t.Run("autentica com getMe", func(t *testing.T) {
@@ -24,12 +24,12 @@ func TestTelegramUsername(t *testing.T) {
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"username":"MacunaimaBot"}}`)),
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"id":123,"username":"MacunaimaBot"}}`)),
 			}, nil
 		})}
-		username, err := telegramUsername(t.Context(), client, token)
-		if err != nil || username != "MacunaimaBot" {
-			t.Fatalf("esperava MacunaimaBot, recebi %q, erro %v", username, err)
+		bot, err := telegramIdentity(t.Context(), client, token)
+		if err != nil || bot.Username != "MacunaimaBot" || bot.ID != 123 {
+			t.Fatalf("identidade inesperada: %+v, erro %v", bot, err)
 		}
 	})
 
@@ -37,7 +37,7 @@ func TestTelegramUsername(t *testing.T) {
 		client := &http.Client{Transport: telegramTransportFunc(func(request *http.Request) (*http.Response, error) {
 			return nil, errors.New(request.URL.String())
 		})}
-		_, err := telegramUsername(t.Context(), client, token)
+		_, err := telegramIdentity(t.Context(), client, token)
 		if err == nil || strings.Contains(err.Error(), token) {
 			t.Fatal("esperava erro de conexão com o token omitido")
 		}

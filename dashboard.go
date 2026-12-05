@@ -1,0 +1,318 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"errors"
+	"fmt"
+	"html/template"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+//go:embed dashboard/*.html dashboard/static/* assets/macunaima-640x360.jpg
+var dashboardFiles embed.FS
+
+var dashboardTemplates = template.Must(template.ParseFS(dashboardFiles, "dashboard/*.html"))
+var dashboardPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)*$`)
+
+type dashboard struct {
+	store    dashboardStore
+	bot      telegramBot
+	client   *http.Client
+	token    string
+	csrf     string
+	basePath string
+}
+
+type dashboardView struct {
+	BotName       string
+	BasePath      string
+	CSRF          string
+	Search        string
+	ChatID        string
+	Group         dashboardGroup
+	Events        []groupEvent
+	Error         string
+	RegisterError string
+	Saved         bool
+	dashboardGroups
+}
+
+func runDashboard(ctx context.Context, addr string, client *http.Client, token string, bot telegramBot) error {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	password := os.Getenv("DASHBOARD_PASSWORD")
+	if dsn == "" || password == "" {
+		return errors.New("defina DATABASE_URL e DASHBOARD_PASSWORD para habilitar o painel")
+	}
+	username := strings.TrimSpace(os.Getenv("DASHBOARD_USER"))
+	if username == "" {
+		username = "admin"
+	}
+	basePath := strings.TrimRight(strings.TrimSpace(os.Getenv("DASHBOARD_BASE_PATH")), "/")
+	if !dashboardPathPattern.MatchString(basePath) {
+		return errors.New("DASHBOARD_BASE_PATH deve conter segmentos separados por barras, como /macunaima")
+	}
+
+	setup, cancel := context.WithTimeout(ctx, 7*time.Second)
+	db, err := pgxpool.New(setup, dsn)
+	if err != nil {
+		cancel()
+		return errors.New("DATABASE_URL inválida")
+	}
+	defer db.Close()
+	_, err = db.Exec(setup, dashboardSchema)
+	cancel()
+	if err != nil {
+		return errors.New("falha ao preparar o banco do painel; verifique a conexão e as permissões do PostgreSQL")
+	}
+
+	panel := dashboard{store: dashboardStore{db: db}, bot: bot, client: client, token: token, csrf: rand.Text(), basePath: basePath}
+	server := &http.Server{
+		Handler: panel.handler(username, password), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("falha ao abrir a porta do painel: %w", err)
+	}
+	defer listener.Close()
+	result := make(chan error, 1)
+	go func() { result <- server.Serve(listener) }()
+	defer server.Close()
+
+	log.Printf("Painel disponível em %s", listener.Addr())
+	if err := notifyReady(); err != nil {
+		return fmt.Errorf("falha ao sinalizar prontidão ao systemd: %w", err)
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdown)
+	}
+}
+
+func (d dashboard) handler(username, password string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", d.overview)
+	mux.HandleFunc("POST /groups", d.register)
+	mux.HandleFunc("GET /groups/{id}", d.group)
+	mux.HandleFunc("POST /groups/{id}", d.save)
+	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
+	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
+	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("assets/macunaima-640x360.jpg"))
+
+	expectedUser, expectedPassword := sha256.Sum256([]byte(username)), sha256.Sum256([]byte(password))
+	var authenticated http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		user, pass, ok := r.BasicAuth()
+		userHash, passHash := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(pass))
+		if subtle.ConstantTimeCompare(userHash[:], expectedUser[:])&
+			subtle.ConstantTimeCompare(passHash[:], expectedPassword[:]) != 1 || !ok {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Macunaima", charset="UTF-8"`)
+			http.Error(w, "Autenticação necessária.", http.StatusUnauthorized)
+			return
+		}
+
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "Formulário inválido.", http.StatusBadRequest)
+				return
+			}
+			if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(d.csrf)) != 1 {
+				http.Error(w, "Sessão expirada. Recarregue a página e tente novamente.", http.StatusForbidden)
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+	if d.basePath == "" {
+		return authenticated
+	}
+	parent := http.NewServeMux()
+	parent.HandleFunc(d.basePath, func(w http.ResponseWriter, r *http.Request) {
+		target := url.URL{Path: d.basePath + "/", RawQuery: r.URL.RawQuery}
+		http.Redirect(w, r, target.String(), http.StatusPermanentRedirect)
+	})
+	parent.Handle(d.basePath+"/", http.StripPrefix(d.basePath, authenticated))
+	return parent
+}
+
+func dashboardAsset(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, dashboardFiles, path)
+	}
+}
+
+func (d dashboard) render(w http.ResponseWriter, r *http.Request, fragment, page string, status int, view dashboardView) {
+	var html bytes.Buffer
+	view.BotName, view.CSRF, view.BasePath = d.bot.Username, d.csrf, d.basePath
+	name := page
+	if r.Header.Get("HX-Request") == "true" && fragment != "" {
+		name = fragment
+	}
+	if err := dashboardTemplates.ExecuteTemplate(&html, name, view); err != nil {
+		log.Print("falha ao renderizar o painel: ", err)
+		http.Error(w, "Falha ao mostrar o painel.", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Vary", "HX-Request")
+	w.WriteHeader(status)
+	_, _ = html.WriteTo(w)
+}
+
+func (d dashboard) overview(w http.ResponseWriter, r *http.Request) {
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(search) > 512 {
+		http.Error(w, "Busca muito longa.", http.StatusBadRequest)
+		return
+	}
+	result, err := d.store.list(r.Context(), search)
+	if err != nil {
+		d.render(w, r, "groups", "overview", http.StatusServiceUnavailable, dashboardView{
+			Search: search, Error: "Não foi possível carregar os grupos. Tente novamente.",
+		})
+		return
+	}
+	d.render(w, r, "groups", "overview", http.StatusOK, dashboardView{Search: search, dashboardGroups: result})
+}
+
+func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
+	chatID := strings.TrimSpace(r.PostForm.Get("chat_id"))
+	id, err := strconv.ParseInt(chatID, 10, 64)
+	message := "Informe o ID numérico do grupo, começando com um sinal de menos."
+	status := http.StatusUnprocessableEntity
+	if err == nil && id < 0 {
+		var group dashboardGroup
+		group, message = d.telegramGroup(r.Context(), id)
+		if message == "" {
+			if err := d.store.register(r.Context(), group); err == nil {
+				location := d.basePath + "/groups/" + strconv.FormatInt(id, 10)
+				if r.Header.Get("HX-Request") == "true" {
+					w.Header().Set("HX-Redirect", location)
+					w.WriteHeader(http.StatusOK)
+				} else {
+					http.Redirect(w, r, location, http.StatusSeeOther)
+				}
+				return
+			}
+			status = http.StatusServiceUnavailable
+			message = "Não foi possível salvar o grupo. Tente novamente."
+		}
+	}
+
+	view := dashboardView{ChatID: chatID, RegisterError: message}
+	if r.Header.Get("HX-Request") != "true" {
+		view.dashboardGroups, _ = d.store.list(r.Context(), "")
+	}
+	d.render(w, r, "register", "overview", status, view)
+}
+
+func (d dashboard) telegramGroup(parent context.Context, id int64) (dashboardGroup, string) {
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+
+	params := url.Values{"chat_id": {strconv.FormatInt(id, 10)}}
+	var chat struct {
+		ID    int64  `json:"id"`
+		Title string `json:"title"`
+		Type  string `json:"type"`
+	}
+	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil {
+		return dashboardGroup{}, "O Telegram não retornou o grupo. Confira o ID e se o bot foi adicionado."
+	}
+	if chat.ID != id || chat.Title == "" || (chat.Type != "group" && chat.Type != "supergroup") {
+		return dashboardGroup{}, "Use o ID de um grupo ou supergrupo do Telegram."
+	}
+	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
+	var member struct {
+		Status string `json:"status"`
+	}
+	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+		return dashboardGroup{}, "Não foi possível verificar o bot no grupo. Tente novamente."
+	}
+	if member.Status != "administrator" && member.Status != "creator" {
+		return dashboardGroup{}, "Promova o bot a administrador do grupo antes de cadastrar."
+	}
+	return dashboardGroup{ID: chat.ID, Title: chat.Title}, ""
+}
+
+func (d dashboard) group(w http.ResponseWriter, r *http.Request) {
+	d.showGroup(w, r, nil)
+}
+
+func (d dashboard) save(w http.ResponseWriter, r *http.Request) {
+	limit, err := strconv.Atoi(r.PostForm.Get("warning_limit"))
+	settings := groupSettings{
+		SpamEnabled: r.PostForm.Get("spam") == "on", InspectLinks: r.PostForm.Get("links") == "on",
+		CaptchaEnabled: r.PostForm.Get("captcha") == "on", WarningLimit: limit,
+	}
+	if err != nil {
+		settings.WarningLimit = 0
+	}
+	d.showGroup(w, r, &settings)
+}
+
+func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *groupSettings) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id >= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	group, events, err := d.store.group(r.Context(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	view := dashboardView{Group: group, Events: events}
+	status := http.StatusOK
+	switch {
+	case err != nil:
+		view.Error, status = "Não foi possível carregar o grupo. Tente novamente.", http.StatusServiceUnavailable
+	case settings == nil:
+	case settings.WarningLimit < 1 || settings.WarningLimit > 10:
+		view.Group.groupSettings = *settings
+		view.Error, status = "O limite de avisos deve ficar entre 1 e 10.", http.StatusUnprocessableEntity
+	default:
+		view.Group.groupSettings = *settings
+		if err := d.store.save(r.Context(), id, *settings); err != nil {
+			view.Error, status = "Não foi possível salvar as preferências. Tente novamente.", http.StatusServiceUnavailable
+		} else if r.Header.Get("HX-Request") != "true" {
+			http.Redirect(w, r, d.basePath+r.URL.Path+"?saved=1", http.StatusSeeOther)
+			return
+		} else {
+			group, events, err := d.store.group(r.Context(), id)
+			view.Saved = true
+			if err == nil {
+				view.Group, view.Events = group, events
+			}
+		}
+	}
+	if settings == nil && err == nil && r.URL.Query().Get("saved") == "1" {
+		view.Saved = true
+	}
+	d.render(w, r, "group", "detail", status, view)
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=PostgreSQL do Macunaíma no Podman
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/podman run --rm --replace --name macunaima-postgres --pull=missing \
+  --publish 127.0.0.1:55432:5432 --volume macunaima-postgres:/var/lib/postgresql/data \
+  --env-file /etc/macunaima/postgres.env --env POSTGRES_USER=macunaima --env POSTGRES_DB=macunaima \
+  docker.io/library/postgres:16-alpine
+ExecStartPost=/bin/sh -ec 'until /usr/bin/podman exec macunaima-postgres pg_isready -q -h 127.0.0.1 -U macunaima -d macunaima; do sleep 2; done'
+ExecStop=-/usr/bin/podman stop --ignore --time 10 macunaima-postgres
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

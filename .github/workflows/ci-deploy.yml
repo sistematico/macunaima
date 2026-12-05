@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,19 +36,18 @@ jobs:
             go.sum
 
       - name: Testar
-        run: go test ./...
+        run: make test
+
+      - name: Validar o playbook
+        run: pipx run --spec ansible-core==2.21.7 ansible-playbook --syntax-check -i deploy/inventory.example.yml deploy/vps.yml
 
       - name: Compilar para a VPS
-        shell: bash
         env:
-          GOOS: linux
-          GOARCH: ${{ vars.VPS_GOARCH || 'amd64' }}
-        run: |
-          mkdir -p dist
-          go build -trimpath -o dist/macunaima .
+          VPS_GOARCH: ${{ vars.VPS_GOARCH || 'amd64' }}
+        run: make vps-build
 
       - name: Publicar e reiniciar o serviço
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         shell: bash
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -62,6 +62,10 @@ jobs:
           : "${SSHPASS:?Configure o secret SSH_PASS}"
           : "${SSH_PORT:?Configure o secret SSH_PORT}"
           : "${SSH_KNOWN_HOSTS:?Configure a variável SSH_KNOWN_HOSTS}"
+          if [[ $SSH_USER != deploy || $SSH_PORT != 2200 ]]; then
+            echo 'Configure SSH_USER=deploy e SSH_PORT=2200 para a VPS ate.' >&2
+            exit 1
+          fi
           if [[ $PROJECT_PATH != /* ]]; then
             echo 'PROJECT_PATH deve ser um caminho absoluto.' >&2
             exit 1
@@ -73,47 +77,7 @@ jobs:
           checksum=$(sha256sum dist/macunaima)
           checksum=${checksum%% *}
 
-          deploy_script=$(cat <<'REMOTE'
-          set -euo pipefail
-          directory=$1
-          checksum=$2
-          binary="$directory/macunaima"
-          staged=$(mktemp "$directory/.macunaima.XXXXXX")
-          previous="$staged.previous"
-          cleanup() { rm -f -- "$staged"; }
-          trap cleanup EXIT
-
-          cat > "$staged"
-          received=$(sha256sum < "$staged")
-          if [[ ${received%% *} != "$checksum" ]]; then
-            echo "SHA-256 do binário recebido diverge do esperado." >&2
-            exit 1
-          fi
-          chmod 0755 "$staged"
-          if [[ -f $binary ]]; then
-            ln -- "$binary" "$previous"
-          fi
-          mv -fT -- "$staged" "$binary"
-
-          if sudo -n /usr/bin/systemctl restart macunaima.service &&
-             /usr/bin/systemctl is-active --quiet macunaima.service; then
-            rm -f -- "$previous"
-            exit 0
-          fi
-
-          echo "O serviço falhou ao iniciar. Consulte o journal na VPS." >&2
-          if [[ -f $previous ]]; then
-            mv -fT -- "$previous" "$binary"
-            if sudo -n /usr/bin/systemctl restart macunaima.service &&
-               /usr/bin/systemctl is-active --quiet macunaima.service; then
-              echo "Versão anterior restaurada." >&2
-            else
-              echo "Binário anterior restaurado, mas o serviço falhou ao reiniciar." >&2
-            fi
-          fi
-          exit 1
-          REMOTE
-          )
+          deploy_script=$(<deploy/release.sh)
 
           shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
           remote_command="bash -c $(shell_quote "$deploy_script") -- $(shell_quote "$PROJECT_PATH") '$checksum'"
@@ -126,3 +90,9 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null \
             -o HostKeyAlias=macunaima-vps -- "$SSH_HOST" \
             "$remote_command" < dist/macunaima
+
+      - name: Verificar o painel público por HTTPS
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        shell: bash
+        run: |
+          bash deploy/check-public.sh

@@ -1,0 +1,194 @@
+---
+- name: Preparar o painel do Macunaíma na VPS
+  hosts: macunaima
+  become: true
+  vars:
+    macunaima_bootstrap_token: "{{ lookup('ansible.builtin.env', 'MACUNAIMA_BOT_TOKEN') }}"
+  pre_tasks:
+    - name: Confirmar que o inventário aponta para a VPS ate
+      ansible.builtin.assert:
+        that: ansible_facts.hostname == 'ate'
+
+    - name: Verificar se o serviço do bot já existe
+      ansible.builtin.command: systemctl show macunaima.service --property=LoadState --value
+      register: macunaima_bot_unit
+      changed_when: false
+      check_mode: false
+      failed_when: macunaima_bot_unit.stdout not in ['loaded', 'not-found']
+
+    - name: Verificar se o ambiente do bot já existe
+      ansible.builtin.stat:
+        path: /etc/macunaima.env
+      register: macunaima_bot_env
+
+    - name: Exigir o token para a primeira instalação
+      ansible.builtin.assert:
+        that: macunaima_bootstrap_token is match('^[0-9]+:[A-Za-z0-9_-]+$')
+        fail_msg: Defina MACUNAIMA_BOT_TOKEN no ambiente do Ansible para criar /etc/macunaima.env.
+      when: not macunaima_bot_env.stat.exists
+
+  tasks:
+    - name: Instalar as dependências do painel
+      ansible.builtin.apt:
+        name:
+          - podman
+          - openssl
+          - curl
+          - caddy
+          - sudo
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+        policy_rc_d: 101
+
+    - name: Garantir que a conta deploy existe
+      ansible.builtin.user:
+        name: deploy
+        shell: /bin/bash
+        create_home: true
+        state: present
+
+    - name: Garantir que deploy possui o diretório do bot
+      ansible.builtin.file:
+        path: /opt/bots/macunaima
+        state: directory
+        owner: deploy
+        mode: "0755"
+
+    - name: Criar o ambiente inicial do bot
+      ansible.builtin.copy:
+        content: "BOT_TOKEN={{ macunaima_bootstrap_token }}\n"
+        dest: /etc/macunaima.env
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      no_log: true
+      when: not macunaima_bot_env.stat.exists
+
+    - name: Instalar a unit do bot na primeira instalação
+      ansible.builtin.template:
+        src: macunaima.service.j2
+        dest: /etc/systemd/system/macunaima.service
+        owner: root
+        group: root
+        mode: "0644"
+      when: macunaima_bot_unit.stdout == 'not-found'
+
+    - name: Permitir que deploy reinicie o serviço do bot
+      ansible.builtin.copy:
+        content: |
+          deploy ALL=(root) NOPASSWD: /usr/bin/systemctl restart macunaima.service
+        dest: /etc/sudoers.d/macunaima-deploy
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Criar diretório privado de configuração
+      ansible.builtin.file:
+        path: /etc/macunaima
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Verificar se a configuração do banco já existe
+      ansible.builtin.stat:
+        path: /etc/macunaima/postgres.env
+      register: macunaima_postgres_env
+
+    - name: Verificar se já existe um volume do banco
+      ansible.builtin.command: /usr/bin/podman volume exists macunaima-postgres
+      register: macunaima_postgres_volume
+      changed_when: false
+      failed_when: macunaima_postgres_volume.rc not in [0, 1]
+      when: not macunaima_postgres_env.stat.exists and not ansible_check_mode
+
+    - name: Preservar a senha de um banco já inicializado
+      ansible.builtin.assert:
+        that: macunaima_postgres_volume.rc == 1
+        fail_msg: Restaure /etc/macunaima/postgres.env antes de reutilizar o volume macunaima-postgres.
+      when: not macunaima_postgres_env.stat.exists and not ansible_check_mode
+
+    - name: Verificar se a senha do painel já existe
+      ansible.builtin.stat:
+        path: /etc/macunaima/dashboard.env
+      register: macunaima_dashboard_env
+
+    - name: Criar as senhas iniciais na VPS
+      ansible.builtin.include_tasks: passwords.yml
+      when: not ansible_check_mode
+
+    - name: Configurar o serviço PostgreSQL no Podman
+      ansible.builtin.template:
+        src: macunaima-postgres.service.j2
+        dest: /etc/systemd/system/macunaima-postgres.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: macunaima_postgres_service
+
+    - name: Ativar o PostgreSQL
+      ansible.builtin.systemd_service:
+        name: macunaima-postgres.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if macunaima_postgres_service.changed else 'started' }}"
+
+    - name: Aguardar o PostgreSQL aceitar consultas autenticadas
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/podman
+          - exec
+          - macunaima-postgres
+          - sh
+          - -ec
+          - 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U macunaima -d macunaima -Atqc "SELECT 1"'
+      register: macunaima_database_ready
+      changed_when: false
+      until: macunaima_database_ready.rc == 0
+      retries: 30
+      delay: 2
+      when: not ansible_check_mode
+
+    - name: Criar diretório de configuração complementar do bot
+      ansible.builtin.file:
+        path: /etc/systemd/system/macunaima.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Configurar o painel no serviço existente
+      ansible.builtin.template:
+        src: dashboard.conf.j2
+        dest: /etc/systemd/system/macunaima.service.d/dashboard.conf
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Habilitar a inicialização do bot no boot
+      ansible.builtin.systemd_service:
+        name: macunaima.service
+        enabled: true
+        daemon_reload: true
+
+    - name: Adicionar a rota pública ao Caddy
+      ansible.builtin.blockinfile:
+        path: /etc/caddy/Caddyfile
+        marker: "# {mark} ANSIBLE MACUNAIMA"
+        block: "{{ lookup('ansible.builtin.template', 'templates/Caddyfile.j2') }}"
+        backup: true
+        validate: /usr/bin/caddy validate --config %s --adapter caddyfile
+      register: macunaima_caddy_config
+
+    - name: Ativar o proxy HTTPS
+      ansible.builtin.systemd_service:
+        name: caddy.service
+        enabled: true
+        state: "{{ 'reloaded' if macunaima_caddy_config.changed else 'started' }}"
+
+    - name: Publicar o binário quando uma versão foi fornecida
+      ansible.builtin.import_tasks: release.yml
+      when: macunaima_binary is defined and not ansible_check_mode

@@ -1,0 +1,6 @@
+---
+macunaima:
+  hosts:
+    ate:
+      ansible_user: root
+      ansible_port: 2200

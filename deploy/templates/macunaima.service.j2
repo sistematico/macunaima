@@ -1,0 +1,19 @@
+[Unit]
+Description=Macunaíma, bot anti-spam para Telegram
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=deploy
+WorkingDirectory=/opt/bots/macunaima
+EnvironmentFile=/etc/macunaima.env
+ExecStart=/opt/bots/macunaima/macunaima
+TimeoutStartSec=25s
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

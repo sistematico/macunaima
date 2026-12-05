@@ -1,0 +1,39 @@
+---
+- name: Calcular o SHA-256 do binário local
+  ansible.builtin.stat:
+    path: "{{ macunaima_binary }}"
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: macunaima_local_binary
+  failed_when: not macunaima_local_binary.stat.isreg | default(false)
+
+- name: Criar arquivo temporário para o binário na VPS
+  ansible.builtin.tempfile:
+    state: file
+    prefix: macunaima-upload-
+  register: macunaima_upload
+
+- name: Publicar o binário usando o mesmo procedimento do GitHub Actions
+  block:
+    - name: Transferir o binário para a VPS
+      ansible.builtin.copy:
+        src: "{{ macunaima_binary }}"
+        dest: "{{ macunaima_upload.path }}"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Verificar o binário e reiniciar o serviço como usuário deploy
+      ansible.builtin.shell: >
+        /usr/sbin/runuser -u deploy -- /bin/bash -c
+        {{ lookup('ansible.builtin.file', playbook_dir ~ '/release.sh') | quote }}
+        -- /opt/bots/macunaima {{ macunaima_local_binary.stat.checksum | quote }}
+        < {{ macunaima_upload.path | quote }}
+      args:
+        executable: /bin/bash
+  always:
+    - name: Remover cópia temporária do binário
+      ansible.builtin.file:
+        path: "{{ macunaima_upload.path }}"
+        state: absent

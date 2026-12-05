@@ -1,0 +1,10 @@
+*
+!go.mod
+!go.sum
+!main.go
+!dashboard.go
+!dashboard_store.go
+!dashboard/
+!dashboard/**
+!assets/
+!assets/macunaima-640x360.jpg
