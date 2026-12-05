@@ -36,7 +36,7 @@ Em **Settings → Secrets and variables → Actions → Secrets**, use os seguin
 | `SSH_USER` | Usuário de deploy na VPS, por exemplo `deploy` |
 | `SSH_PASS` | Senha do usuário SSH |
 | `SSH_PORT` | Porta SSH, por exemplo `22` |
-| `PROJECT_PATH` | Diretório absoluto na VPS, por exemplo `/opt/macunaima` |
+| `PROJECT_PATH` | Diretório de instalação na VPS, `/opt/bots/macunaima` |
 
 Na aba **Variables**, cadastre `SSH_KNOWN_HOSTS` com a chave pública do servidor. Obtenha a linha pela console da VPS ou por uma sessão SSH já verificada. O alias `macunaima-vps` corresponde ao usado no workflow e é o mesmo em qualquer porta.
 
@@ -52,7 +52,7 @@ A VPS precisa ter Linux com systemd, Bash, OpenSSH acessível aos runners do Git
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin macunaima
-sudo install -d -m 0755 -o deploy /opt/macunaima
+sudo install -d -m 0755 -o deploy /opt/bots/macunaima
 sudo touch /etc/macunaima.env
 sudo chown root:root /etc/macunaima.env
 sudo chmod 0600 /etc/macunaima.env
@@ -77,9 +77,9 @@ After=network-online.target
 Type=notify
 NotifyAccess=main
 User=macunaima
-WorkingDirectory=/opt/macunaima
+WorkingDirectory=/opt/bots/macunaima
 EnvironmentFile=/etc/macunaima.env
-ExecStart=/opt/macunaima/macunaima
+ExecStart=/opt/bots/macunaima/macunaima
 TimeoutStartSec=20s
 Restart=on-failure
 RestartSec=5s
