@@ -197,7 +197,8 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatalf("redirecionamento sem HTMX: HTTP %d, %q", native.Code, native.Header().Get("Location"))
 	}
 
-	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste"}
+	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste",
+		geminiQuota: geminiQuota{requestsPerDay: 100}}
 	var message telegramMessage
 	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Mensagem de teste"}`), &message); err != nil {
 		t.Fatal(err)
@@ -226,6 +227,10 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if len(expected) != 0 {
 		t.Errorf("eventos de moderação ausentes: %v", expected)
 	}
+
+	t.Run("debug de mídia publicada por administrador", func(t *testing.T) {
+		testAdminMediaDebug(t, service)
+	})
 
 	if _, err := testDB.Exec(ctx, `UPDATE macunaima_group_events
 		SET next_attempt_at = now() + interval '1 hour' WHERE kind <> 'Mensagem removida'`); err != nil {
@@ -333,6 +338,9 @@ func TestDashboardGroupIsolation(t *testing.T) {
 
 	t.Run("comandos em grupo sem filtros", func(t *testing.T) {
 		testGroupCommands(t, moderator{store: panel.store, bot: panel.bot})
+	})
+	t.Run("orçamento de requisições Gemini", func(t *testing.T) {
+		testGeminiQuota(t, service)
 	})
 }
 

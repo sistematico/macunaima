@@ -63,11 +63,16 @@ func run(ctx context.Context) error {
 			return errors.New("falha ao preparar o banco do bot. Verifique a conexão e as permissões do PostgreSQL")
 		}
 		store := dashboardStore{db: db}
+		quota, err := readGeminiQuota()
+		if err != nil {
+			return err
+		}
 		botCtx, stop := context.WithCancel(ctx)
 		service := moderator{
 			store: store, bot: bot, client: client, token: token,
-			geminiKey: strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-			python:    strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
+			geminiKey:   strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+			geminiQuota: quota,
+			python:      strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
 		}
 		done := make(chan struct{})
 		go func() {

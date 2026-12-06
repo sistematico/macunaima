@@ -39,3 +39,12 @@ ALTER TABLE macunaima_group_events
 CREATE INDEX IF NOT EXISTS macunaima_group_events_pending
     ON macunaima_group_events (next_attempt_at, id)
     WHERE channel_id IS NOT NULL AND delivered_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS macunaima_gemini_quota (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    quota_day date NOT NULL DEFAULT '-infinity',
+    requests integer NOT NULL DEFAULT 0,
+    next_request_at timestamptz NOT NULL DEFAULT '-infinity'
+);
+
+INSERT INTO macunaima_gemini_quota DEFAULT VALUES ON CONFLICT DO NOTHING;

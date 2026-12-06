@@ -16,12 +16,13 @@ import (
 )
 
 type moderator struct {
-	store     dashboardStore
-	bot       telegramBot
-	client    *http.Client
-	token     string
-	geminiKey string
-	python    string
+	store       dashboardStore
+	bot         telegramBot
+	client      *http.Client
+	token       string
+	geminiKey   string
+	geminiQuota geminiQuota
+	python      string
 }
 
 type telegramMember struct {
@@ -163,27 +164,19 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	if !checkSpam && !checkMedia {
 		return true
 	}
-	// O Telegram pode ocultar a identidade de administradores que publicam como um chat.
-	if message.SenderChat != nil || message.From == nil || message.From.ID <= 0 {
-		m.record(ctx, group, message.ID, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
-		return true
-	}
-	member, err := m.chatMember(ctx, group.ID, message.From.ID)
-	if err != nil {
-		m.record(ctx, group, message.ID, "Falha ao verificar o autor", "Mensagem preservada.")
-		return true
-	}
-	if member.isAdmin() {
-		m.record(ctx, group, message.ID, "Mensagem isenta", "Autor é administrador do grupo.")
+	member, canPunish := m.moderationAuthor(ctx, group, message)
+	if !canPunish && !(checkMedia && group.MediaDebugEnabled) {
 		return true
 	}
 
 	var removals []string
 	var strongest punishment
 	var punishmentReason string
-	if checkSpam {
+	if checkSpam && canPunish {
 		spam, err := m.detectSpam(ctx, input, group.InspectLinks, hasLink)
 		switch {
+		case errors.Is(err, errGeminiBudgetExhausted):
+			// O orçamento é compartilhado e pode deixar várias mensagens sem análise.
 		case err != nil:
 			m.record(ctx, group, message.ID, "Falha na análise de spam", err.Error())
 		case spam:
@@ -199,25 +192,25 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	if checkMedia {
 		started := time.Now()
 		nude, err := m.detectNudity(ctx, *file, mediaType)
-		elapsed := time.Since(started)
-		var kind, detail string
-		switch {
-		case err != nil:
-			kind, detail = "Falha na análise de nudez", err.Error()
-		case nude:
-			if group.NudityPunishment.Action >= deleteMessage {
-				removals = append(removals, "nudez")
-				if group.NudityPunishment.strongerThan(strongest) {
-					strongest, punishmentReason = group.NudityPunishment, "nudez"
-				}
-			}
-			kind, detail = "Nudez detectada", mediaType
-		default:
-			kind, detail = "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+"."
-		}
-		m.record(ctx, group, message.ID, kind, detail)
 		if group.MediaDebugEnabled {
+			elapsed := time.Since(started)
 			defer m.sendMediaDebug(ctx, group.ID, message.ID, mediaType, elapsed, nude, err)
+		}
+		if canPunish {
+			switch {
+			case err != nil:
+				m.record(ctx, group, message.ID, "Falha na análise de nudez", err.Error())
+			case nude:
+				if group.NudityPunishment.Action >= deleteMessage {
+					removals = append(removals, "nudez")
+					if group.NudityPunishment.strongerThan(strongest) {
+						strongest, punishmentReason = group.NudityPunishment, "nudez"
+					}
+				}
+				m.record(ctx, group, message.ID, "Nudez detectada", mediaType)
+			default:
+				m.record(ctx, group, message.ID, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
+			}
 		}
 	}
 	if len(removals) > 0 && ctx.Err() == nil {
@@ -227,6 +220,24 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	return true
+}
+
+func (m moderator) moderationAuthor(ctx context.Context, group dashboardGroup, message *telegramMessage) (telegramMember, bool) {
+	// O Telegram pode ocultar a identidade de administradores que publicam como um chat.
+	if message.SenderChat != nil || message.From == nil || message.From.ID <= 0 {
+		m.record(ctx, group, message.ID, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
+		return telegramMember{}, false
+	}
+	member, err := m.chatMember(ctx, group.ID, message.From.ID)
+	if err != nil {
+		m.record(ctx, group, message.ID, "Falha ao verificar o autor", "Mensagem preservada.")
+		return telegramMember{}, false
+	}
+	if member.isAdmin() {
+		m.record(ctx, group, message.ID, "Mensagem isenta", "Autor é administrador do grupo.")
+		return member, false
+	}
+	return member, true
 }
 
 func (m moderator) chatMember(ctx context.Context, groupID, userID int64) (telegramMember, error) {

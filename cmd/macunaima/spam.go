@@ -100,11 +100,17 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-goog-api-key", m.geminiKey)
+	if err := m.reserveGeminiRequest(ctx); err != nil {
+		return false, err
+	}
 	resp, err := m.client.Do(req)
 	if err != nil {
 		return false, errors.New("falha ao conectar à API Gemini")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return false, m.pauseGeminiRequests(ctx, resp.Header.Get("Retry-After"))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return false, fmt.Errorf("a API Gemini retornou HTTP %d", resp.StatusCode)
 	}
