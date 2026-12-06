@@ -169,7 +169,7 @@
           <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="-1001234567890" aria-describedby="log-channel-hint">
           <small id="log-channel-hint">Obrigatório para moderar. Dê ao bot a permissão de publicar no canal.</small>
         </div>
-        <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
+        <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros têm 5 minutos para resolver uma soma antes de poder enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
         <label class="setting"><span><strong>Limite de avisos</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="number" type="number" name="warning_limit" min="1" max="10" value="{{.Group.WarningLimit}}" required></label>
         {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
         {{if .Saved}}<p class="notice success" role="status">Preferências salvas.</p>{{end}}

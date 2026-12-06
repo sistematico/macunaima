@@ -19,7 +19,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func TestDashboardGroupIsolation(t *testing.T) {
+func openDashboardTestDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	dsn := os.Getenv("MACUNAIMA_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("defina MACUNAIMA_TEST_DATABASE_URL para testar com PostgreSQL")
@@ -31,11 +32,11 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal("configuração inválida do banco de teste")
 	}
-	defer db.Close()
+	t.Cleanup(db.Close)
 	if _, err := db.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("criar esquema de teste: %v", err)
 	}
-	defer db.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+	t.Cleanup(func() { db.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
 
 	config, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -46,11 +47,16 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal("falha ao abrir o banco de teste")
 	}
-	defer testDB.Close()
+	t.Cleanup(testDB.Close)
 	if _, err := testDB.Exec(ctx, dashboardSchema); err != nil {
 		t.Fatalf("preparar tabelas: %v", err)
 	}
+	return testDB
+}
 
+func TestDashboardGroupIsolation(t *testing.T) {
+	ctx := t.Context()
+	testDB := openDashboardTestDB(t)
 	const basePath = "/macunaima"
 	var auditAttempts atomic.Int32
 	var canRestrict bool

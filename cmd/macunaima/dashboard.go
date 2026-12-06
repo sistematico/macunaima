@@ -317,9 +317,9 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		settings.SpamPunishment = readPunishment(r.PostForm, "spam", group.SpamPunishment)
 		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
 		view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
-		if view.Error == "" && (settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
+		if view.Error == "" && (settings.CaptchaEnabled || settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
 			settings.NudityEnabled && settings.NudityPunishment.Action > deleteMessage) {
-			view.Error = d.validateMemberPunishments(r.Context(), group.ID)
+			view.Error = d.validateMemberPunishments(r.Context(), group.ID, settings.CaptchaEnabled)
 		}
 		view.Group.groupSettings = *settings
 		switch {
@@ -385,7 +385,7 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 		return "Configure GEMINI_API_KEY no serviço do bot para habilitar o anti-spam."
 	}
 	if input == "" {
-		if settings.SpamEnabled || settings.NudityEnabled {
+		if settings.SpamEnabled || settings.NudityEnabled || settings.CaptchaEnabled {
 			return "Configure um canal de logs para ativar a moderação."
 		}
 		return ""
@@ -419,7 +419,7 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 	return ""
 }
 
-func (d dashboard) validateMemberPunishments(parent context.Context, id int64) string {
+func (d dashboard) validateMemberPunishments(parent context.Context, id int64, captchaEnabled bool) string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	params := chatParams(id)
@@ -431,6 +431,9 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64) s
 		return "Não foi possível verificar o grupo no Telegram. Tente novamente."
 	}
 	if chat.Type != "supergroup" {
+		if captchaEnabled {
+			return "O captcha de boas-vindas exige um supergrupo do Telegram."
+		}
 		return "Silenciar ou banir exige um supergrupo do Telegram."
 	}
 	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
@@ -439,6 +442,9 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64) s
 		return "Não foi possível verificar as permissões do bot no grupo. Tente novamente."
 	}
 	if member.Status != "creator" && (member.Status != "administrator" || !member.CanRestrictMembers) {
+		if captchaEnabled {
+			return "Dê ao bot a permissão de banir usuários para ativar o captcha de boas-vindas."
+		}
 		return "Dê ao bot a permissão de banir usuários para usar silêncio ou banimento."
 	}
 	return ""

@@ -32,6 +32,7 @@ type telegramMember struct {
 	CanPostMessages    bool         `json:"can_post_messages"`
 	CanRestrictMembers bool         `json:"can_restrict_members"`
 	UntilDate          int64        `json:"until_date"`
+	IsMember           bool         `json:"is_member"`
 }
 
 func (member telegramMember) isAdmin() bool {
@@ -39,8 +40,14 @@ func (member telegramMember) isAdmin() bool {
 }
 
 type telegramUser struct {
-	ID    int64 `json:"id"`
-	IsBot bool  `json:"is_bot"`
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+}
+
+type telegramChat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
 }
 
 type telegramFile struct {
@@ -52,17 +59,16 @@ type telegramFile struct {
 }
 
 type telegramUpdate struct {
-	ID            int64            `json:"update_id"`
-	Message       *telegramMessage `json:"message"`
-	EditedMessage *telegramMessage `json:"edited_message"`
+	ID            int64                 `json:"update_id"`
+	Message       *telegramMessage      `json:"message"`
+	EditedMessage *telegramMessage      `json:"edited_message"`
+	ChatMember    *telegramMemberUpdate `json:"chat_member"`
+	CallbackQuery *telegramCallback     `json:"callback_query"`
 }
 
 type telegramMessage struct {
-	ID   int64 `json:"message_id"`
-	Chat struct {
-		ID   int64  `json:"id"`
-		Type string `json:"type"`
-	} `json:"chat"`
+	ID            int64            `json:"message_id"`
+	Chat          telegramChat     `json:"chat"`
 	From          *telegramUser    `json:"from"`
 	ReplyTo       *telegramMessage `json:"reply_to_message"`
 	EditDate      int64            `json:"edit_date"`
@@ -95,8 +101,16 @@ func (m moderator) run(ctx context.Context) {
 
 	poller := *m.client
 	poller.Timeout = 35 * time.Second
-	params := url.Values{"timeout": {"25"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message"]`}}
+	params := url.Values{"timeout": {"10"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message","chat_member","callback_query"]`}}
+	var nextCaptchaSweep time.Time
+	sweepIfDue := func() {
+		if time.Now().After(nextCaptchaSweep) && ctx.Err() == nil {
+			m.sweepCaptchas(ctx)
+			nextCaptchaSweep = time.Now().Add(10 * time.Second)
+		}
+	}
 	for ctx.Err() == nil {
+		sweepIfDue()
 		var updates []telegramUpdate
 		if err := m.telegram.get(ctx, &poller, m.token, "getUpdates", params, &updates); err != nil {
 			if ctx.Err() == nil {
@@ -109,17 +123,28 @@ func (m moderator) run(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			message := update.Message
-			if message == nil {
-				message = update.EditedMessage
-			}
-			if message != nil && !m.moderate(ctx, message) {
+			if !m.handleUpdate(ctx, update) {
 				pause(ctx, 5*time.Second)
 				break
 			}
 			params.Set("offset", strconv.FormatInt(update.ID+1, 10))
+			sweepIfDue()
 		}
 	}
+}
+
+func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool {
+	switch {
+	case update.ChatMember != nil:
+		return m.startCaptcha(ctx, update.ID, *update.ChatMember)
+	case update.CallbackQuery != nil:
+		m.answerCaptcha(ctx, *update.CallbackQuery)
+	case update.Message != nil:
+		return m.moderate(ctx, update.Message)
+	case update.EditedMessage != nil:
+		return m.moderate(ctx, update.EditedMessage)
+	}
+	return true
 }
 
 func pause(ctx context.Context, duration time.Duration) {
@@ -356,17 +381,22 @@ func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event group
 }
 
 func (m moderator) sendMessage(ctx context.Context, params url.Values, body string) error {
+	_, err := m.postMessage(ctx, params, body)
+	return err
+}
+
+func (m moderator) postMessage(ctx context.Context, params url.Values, body string) (int64, error) {
 	params.Set("text", body)
 	var posted struct {
 		ID int64 `json:"message_id"`
 	}
 	if err := m.telegram.post(ctx, m.client, m.token, "sendMessage", params, &posted); err != nil {
-		return err
+		return 0, err
 	}
 	if posted.ID == 0 {
-		return errors.New("o Telegram não confirmou a publicação")
+		return 0, errors.New("o Telegram não confirmou a publicação")
 	}
-	return nil
+	return posted.ID, nil
 }
 
 func (m moderator) notifyAdmins(ctx context.Context, groupID int64, body string) (delivered, total int, err error) {

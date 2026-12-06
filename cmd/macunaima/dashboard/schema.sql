@@ -48,3 +48,16 @@ CREATE TABLE IF NOT EXISTS macunaima_gemini_quota (
 );
 
 INSERT INTO macunaima_gemini_quota DEFAULT VALUES ON CONFLICT DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS macunaima_welcome_captchas (
+    group_id bigint NOT NULL REFERENCES macunaima_groups (id),
+    user_id bigint NOT NULL,
+    update_id bigint NOT NULL,
+    message_id bigint NOT NULL DEFAULT 0,
+    answer integer NOT NULL,
+    expires_at timestamptz NOT NULL,
+    restricted_until bigint NOT NULL,
+    outcome text NOT NULL DEFAULT '',
+    retry_at timestamptz NOT NULL DEFAULT '-infinity',
+    PRIMARY KEY (group_id, user_id)
+);
