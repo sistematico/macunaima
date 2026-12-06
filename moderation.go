@@ -1,0 +1,318 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type moderator struct {
+	store     dashboardStore
+	bot       telegramBot
+	client    *http.Client
+	token     string
+	geminiKey string
+	python    string
+}
+
+type telegramMember struct {
+	Status          string `json:"status"`
+	CanPostMessages bool   `json:"can_post_messages"`
+}
+
+type telegramFile struct {
+	ID     string `json:"file_id"`
+	Size   int64  `json:"file_size"`
+	MIME   string `json:"mime_type"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+type telegramUpdate struct {
+	ID            int64            `json:"update_id"`
+	Message       *telegramMessage `json:"message"`
+	EditedMessage *telegramMessage `json:"edited_message"`
+}
+
+type telegramMessage struct {
+	ID   int64 `json:"message_id"`
+	Chat struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	} `json:"chat"`
+	From *struct {
+		ID int64 `json:"id"`
+	} `json:"from"`
+	SenderChat *struct {
+		ID int64 `json:"id"`
+	} `json:"sender_chat"`
+	Text            string           `json:"text"`
+	Caption         string           `json:"caption"`
+	Entities        []telegramEntity `json:"entities"`
+	CaptionEntities []telegramEntity `json:"caption_entities"`
+	Photos          []telegramFile   `json:"photo"`
+	Video           *telegramFile    `json:"video"`
+	VideoNote       *telegramFile    `json:"video_note"`
+	Animation       *telegramFile    `json:"animation"`
+	Document        *telegramFile    `json:"document"`
+}
+
+func chatParams(id int64) url.Values {
+	return url.Values{"chat_id": {strconv.FormatInt(id, 10)}}
+}
+
+func (m moderator) run(ctx context.Context) {
+	delivered := make(chan struct{})
+	go func() {
+		defer close(delivered)
+		m.deliverAudit(ctx)
+	}()
+	defer func() { <-delivered }()
+
+	poller := *m.client
+	poller.Timeout = 35 * time.Second
+	params := url.Values{"timeout": {"25"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message"]`}}
+	for ctx.Err() == nil {
+		var updates []telegramUpdate
+		if err := telegramGet(ctx, &poller, m.token, "getUpdates", params, &updates); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("Falha ao receber atualizações: %v", err)
+				pause(ctx, 5*time.Second)
+			}
+			continue
+		}
+		for _, update := range updates {
+			if ctx.Err() != nil {
+				return
+			}
+			message := update.Message
+			if message == nil {
+				message = update.EditedMessage
+			}
+			if message != nil && !m.moderate(ctx, message) {
+				pause(ctx, 5*time.Second)
+				break
+			}
+			params.Set("offset", strconv.FormatInt(update.ID+1, 10))
+		}
+	}
+}
+
+func pause(ctx context.Context, duration time.Duration) {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
+func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool {
+	if message.Chat.Type != "group" && message.Chat.Type != "supergroup" {
+		return true
+	}
+	if message.SenderChat == nil && message.From != nil && message.From.ID == m.bot.ID {
+		return true
+	}
+	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
+	group, err := m.store.settings(lookup, message.Chat.ID)
+	cancel()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("grupo=%d mensagem=%d falha ao consultar preferências", message.Chat.ID, message.ID)
+		}
+		return false
+	}
+	if group.LogChannelID == 0 {
+		return true
+	}
+
+	input, hasLink := message.spamInput(group.InspectLinks)
+	checkSpam := group.SpamEnabled && input != ""
+	file, mediaType := message.media()
+	checkMedia := group.NudityEnabled && file != nil
+	if !checkSpam && !checkMedia {
+		return true
+	}
+	// O Telegram pode ocultar a identidade de administradores que publicam como um chat.
+	if message.SenderChat != nil || message.From == nil || message.From.ID <= 0 {
+		m.record(ctx, group, message.ID, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
+		return true
+	}
+	params := chatParams(group.ID)
+	params.Set("user_id", strconv.FormatInt(message.From.ID, 10))
+	var member telegramMember
+	if err := telegramGet(ctx, m.client, m.token, "getChatMember", params, &member); err != nil || member.Status == "" {
+		m.record(ctx, group, message.ID, "Falha ao verificar o autor", "Mensagem preservada.")
+		return true
+	}
+	if member.Status == "administrator" || member.Status == "creator" {
+		m.record(ctx, group, message.ID, "Mensagem isenta", "Autor é administrador do grupo.")
+		return true
+	}
+
+	var violations []string
+	if checkSpam {
+		spam, err := m.detectSpam(ctx, input, group.InspectLinks, hasLink)
+		switch {
+		case err != nil:
+			m.record(ctx, group, message.ID, "Falha na análise de spam", err.Error())
+		case spam:
+			violations = append(violations, "spam")
+			m.record(ctx, group, message.ID, "Spam detectado", "")
+		default:
+			m.record(ctx, group, message.ID, "Análise de spam concluída", "Nenhum spam detectado.")
+		}
+	}
+	if checkMedia {
+		nude, err := m.detectNudity(ctx, *file, mediaType)
+		switch {
+		case err != nil:
+			m.record(ctx, group, message.ID, "Falha na análise de nudez", err.Error())
+		case nude:
+			violations = append(violations, "nudez")
+			m.record(ctx, group, message.ID, "Nudez detectada", mediaType)
+		default:
+			m.record(ctx, group, message.ID, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
+		}
+	}
+	if len(violations) == 0 || ctx.Err() != nil {
+		return true
+	}
+	detail := strings.Join(violations, " e ")
+	if !m.record(ctx, group, message.ID, "Tentativa de remoção", detail) {
+		return true
+	}
+	params.Del("user_id")
+	params.Set("message_id", strconv.FormatInt(message.ID, 10))
+	var deleted bool
+	err = telegramPost(ctx, m.client, m.token, "deleteMessage", params, &deleted)
+	if err != nil {
+		m.record(ctx, group, message.ID, "Falha ao remover mensagem", err.Error())
+	} else if !deleted {
+		m.record(ctx, group, message.ID, "Falha ao remover mensagem", "O Telegram não confirmou a remoção.")
+	} else {
+		m.record(ctx, group, message.ID, "Mensagem removida", detail)
+	}
+	return true
+}
+
+func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
+	defer cancel()
+	_, err := m.store.db.Exec(ctx, `
+		INSERT INTO macunaima_group_events (group_id, kind, detail, message_id, channel_id)
+		VALUES ($1, $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0))`,
+		group.ID, kind, detail, messageID, group.LogChannelID)
+	if err == nil {
+		return true
+	}
+	log.Printf("grupo=%d mensagem=%d %s (%s) — falha ao gravar a auditoria no PostgreSQL", group.ID, messageID, kind, detail)
+	if group.LogChannelID == 0 {
+		return false
+	}
+	fallback, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	defer stop()
+	event := groupEvent{Kind: kind, Detail: detail, MessageID: messageID, ChannelID: group.LogChannelID, CreatedAt: time.Now()}
+	if err := m.sendAudit(fallback, 0, group.ID, event); err != nil {
+		log.Printf("grupo=%d mensagem=%d falha ao publicar a auditoria: %v", group.ID, messageID, err)
+		return false
+	}
+	return true
+}
+
+func (m moderator) deliverAudit(ctx context.Context) {
+	for ctx.Err() == nil {
+		var event groupEvent
+		var id, groupID int64
+		query, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := m.store.db.QueryRow(query, `
+			SELECT id, group_id, channel_id, COALESCE(message_id, 0), kind, detail, created_at, delivery_error
+			FROM macunaima_group_events
+			WHERE channel_id IS NOT NULL AND delivered_at IS NULL AND next_attempt_at <= now()
+			ORDER BY next_attempt_at, id LIMIT 1`).Scan(&id, &groupID, &event.ChannelID,
+			&event.MessageID, &event.Kind, &event.Detail, &event.CreatedAt, &event.DeliveryError)
+		cancel()
+		if err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+				log.Print("Falha ao consultar a fila de auditoria no PostgreSQL")
+			}
+			pause(ctx, 2*time.Second)
+			continue
+		}
+		err = m.sendAudit(ctx, id, groupID, event)
+		if ctx.Err() != nil {
+			return
+		}
+		dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		if err != nil {
+			log.Printf("auditoria=%d grupo=%d falha ao publicar no canal: %v", id, groupID, err)
+			_, err = m.store.db.Exec(dbCtx, `
+				UPDATE macunaima_group_events
+				SET delivery_error = $2, next_attempt_at = now() + interval '1 minute'
+				WHERE id = $1`, id, err.Error())
+		} else {
+			_, err = m.store.db.Exec(dbCtx, `
+				UPDATE macunaima_group_events SET delivered_at = now()
+				WHERE id = $1`, id)
+		}
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Printf("auditoria=%d falha ao gravar o estado de entrega no PostgreSQL", id)
+			pause(ctx, 5*time.Second)
+		}
+		// Limita o ritmo de publicações ao recomendado pelo Telegram para um único chat.
+		pause(ctx, time.Second)
+	}
+}
+
+func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event groupEvent) error {
+	var body strings.Builder
+	fmt.Fprintf(&body, "%s\nGrupo: %d\nData: %s", auditTitle(event.Kind), groupID, event.CreatedAt.UTC().Format(time.RFC3339))
+	if id != 0 {
+		fmt.Fprintf(&body, "\nEvento: %d", id)
+	}
+	if event.MessageID != 0 {
+		fmt.Fprintf(&body, "\nMensagem: %d", event.MessageID)
+	}
+	if event.Detail != "" {
+		fmt.Fprintf(&body, "\n%s", event.Detail)
+	}
+	if event.DeliveryError != "" {
+		fmt.Fprintf(&body, "\nPublicação reenviada após falha: %s", event.DeliveryError)
+	}
+	params := chatParams(event.ChannelID)
+	params.Set("text", body.String())
+	var posted struct {
+		ID int64 `json:"message_id"`
+	}
+	if err := telegramPost(ctx, m.client, m.token, "sendMessage", params, &posted); err != nil {
+		return err
+	}
+	if posted.ID == 0 {
+		return errors.New("o Telegram não confirmou a publicação")
+	}
+	return nil
+}
+
+func auditTitle(kind string) string {
+	switch kind {
+	case "registered":
+		return "Grupo cadastrado"
+	case "settings":
+		return "Preferências atualizadas"
+	default:
+		return kind
+	}
+}

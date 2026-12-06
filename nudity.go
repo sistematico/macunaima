@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	maxTelegramFile = 20 * 1000 * 1000
+	frameSize       = 320
+	maxVideoFrames  = 24
+	videoFormats    = "mov,matroska,webm,gif,avi,mpeg,mpegts,ogg"
+	photoFormats    = "image2,jpeg_pipe,png_pipe,webp_pipe"
+)
+
+//go:embed moderation/nudity.py
+var nudityScript string
+
+func (message telegramMessage) media() (*telegramFile, string) {
+	var best *telegramFile
+	for _, photo := range message.Photos {
+		if best == nil || int64(photo.Width)*int64(photo.Height) > int64(best.Width)*int64(best.Height) {
+			selected := photo
+			best = &selected
+		}
+	}
+	if best != nil {
+		return best, "foto"
+	}
+	for _, video := range []*telegramFile{message.Video, message.VideoNote, message.Animation} {
+		if video != nil {
+			return video, "vídeo"
+		}
+	}
+	if message.Document != nil {
+		switch mime := strings.ToLower(message.Document.MIME); {
+		case mime == "image/gif", strings.HasPrefix(mime, "video/"):
+			return message.Document, "vídeo"
+		case strings.HasPrefix(mime, "image/"):
+			return message.Document, "foto"
+		}
+	}
+	return nil, ""
+}
+
+func (m moderator) detectNudity(parent context.Context, file telegramFile, mediaType string) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
+	defer cancel()
+	media, err := os.CreateTemp("", "macunaima-media-*")
+	if err != nil {
+		return false, errors.New("falha ao criar o arquivo temporário")
+	}
+	defer os.Remove(media.Name())
+	err = m.downloadMedia(ctx, media, file)
+	closeErr := media.Close()
+	if err != nil {
+		return false, err
+	}
+	if closeErr != nil {
+		return false, errors.New("falha ao gravar a mídia temporária")
+	}
+	frames, err := extractFrames(ctx, media.Name(), mediaType)
+	if err != nil {
+		return false, err
+	}
+	python := m.python
+	if python == "" {
+		python = "python3"
+	}
+	command := mediaCommand(ctx, python, "-I", "-c", nudityScript)
+	command.Stdin = bytes.NewReader(frames)
+	result, err := command.Output()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false, errors.New("tempo limite da análise de nudez excedido")
+	}
+	if err != nil {
+		return false, errors.New("falha no avmosaic. Verifique NUDITY_PYTHON e a instalação do modelo")
+	}
+	switch strings.TrimSpace(string(result)) {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, errors.New("o avmosaic retornou um veredito inválido")
+	}
+}
+
+func (m moderator) downloadMedia(ctx context.Context, output io.Writer, file telegramFile) error {
+	if file.Size > maxTelegramFile {
+		return errors.New("mídia excede 20 MB")
+	}
+	var remote struct {
+		Path string `json:"file_path"`
+		Size int64  `json:"file_size"`
+	}
+	if err := telegramGet(ctx, m.client, m.token, "getFile", url.Values{"file_id": {file.ID}}, &remote); err != nil {
+		return fmt.Errorf("falha ao obter a mídia: %w", err)
+	}
+	if remote.Size > maxTelegramFile {
+		return errors.New("mídia excede 20 MB")
+	}
+	if remote.Path == "" || path.Clean(remote.Path) != remote.Path || path.IsAbs(remote.Path) ||
+		remote.Path == ".." || strings.HasPrefix(remote.Path, "../") {
+		return errors.New("o Telegram não retornou um caminho de arquivo válido")
+	}
+	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/file/bot" + m.token + "/" + remote.Path}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return errors.New("falha ao preparar o download da mídia")
+	}
+	resp, err := m.client.Do(req)
+	if err != nil {
+		return errors.New("falha ao baixar mídia do Telegram")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("o download da mídia retornou HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxTelegramFile {
+		return errors.New("mídia excede 20 MB")
+	}
+	n, err := io.Copy(output, io.LimitReader(resp.Body, maxTelegramFile+1))
+	if err != nil || n == 0 {
+		return errors.New("falha ao gravar a mídia baixada")
+	}
+	if n > maxTelegramFile {
+		return errors.New("mídia excede 20 MB")
+	}
+	return nil
+}
+
+func extractFrames(ctx context.Context, filename, mediaType string) ([]byte, error) {
+	formats, count := photoFormats, 1
+	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
+		frameSize, frameSize, frameSize, frameSize)
+	if mediaType == "vídeo" {
+		formats, count = videoFormats, maxVideoFrames
+		probe := mediaCommand(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+			"-format_whitelist", formats, "-show_entries", "format=duration",
+			"-of", "default=noprint_wrappers=1:nokey=1", filename)
+		result, err := probe.Output()
+		duration, parseErr := strconv.ParseFloat(strings.TrimSpace(string(result)), 64)
+		if err != nil {
+			return nil, errors.New("falha ao inspecionar o vídeo com ffprobe")
+		}
+		if parseErr != nil || duration <= 0 || math.IsInf(duration, 0) || math.IsNaN(duration) {
+			return nil, errors.New("o vídeo não informou uma duração válida")
+		}
+		fps := math.Min(1, float64(count)/duration)
+		filter = fmt.Sprintf("fps=%.9f:start_time=0:round=up:eof_action=pass,%s", fps, filter)
+	}
+	command := mediaCommand(ctx, "ffmpeg", "-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "file,pipe",
+		"-format_whitelist", formats, "-threads", "1", "-max_pixels", "16777216", "-i", filename,
+		"-map", "0:v:0", "-vf", filter, "-filter_threads", "1", "-frames:v", strconv.Itoa(count),
+		"-c:v", "rawvideo", "-pix_fmt", "bgr24", "-threads", "1", "-f", "rawvideo", "pipe:1")
+	data, err := command.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, errors.New("tempo limite da extração de quadros excedido")
+	}
+	if err != nil || len(data) == 0 || len(data)%(frameSize*frameSize*3) != 0 {
+		return nil, errors.New("falha ao extrair quadros com FFmpeg ou formato de mídia incompatível")
+	}
+	return data, nil
+}
+
+func mediaCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	command := exec.CommandContext(ctx, name, args...)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1"}
+	return command
+}

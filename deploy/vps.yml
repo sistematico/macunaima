@@ -36,10 +36,18 @@
           - curl
           - caddy
           - sudo
+          - ffmpeg
+          - python3-venv
         state: present
         update_cache: true
         cache_valid_time: 3600
         policy_rc_d: 101
+
+    - name: Instalar a biblioteca de detecção de nudez
+      ansible.builtin.pip:
+        name: avmosaic==0.1.2
+        virtualenv: /opt/macunaima-nudity
+        virtualenv_command: python3 -m venv
 
     - name: Garantir que a conta deploy existe
       ansible.builtin.user:

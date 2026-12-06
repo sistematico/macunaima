@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -42,8 +44,43 @@ func run(ctx context.Context) error {
 	}
 	log.Printf("Autenticação no Telegram confirmada para @%s", bot.Username)
 
-	if addr := strings.TrimSpace(os.Getenv("DASHBOARD_ADDR")); addr != "" {
-		return runDashboard(ctx, addr, client, token, bot)
+	addr := strings.TrimSpace(os.Getenv("DASHBOARD_ADDR"))
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if addr != "" && dsn == "" {
+		return errors.New("defina DATABASE_URL para habilitar o painel")
+	}
+	if dsn != "" {
+		setup, cancel := context.WithTimeout(ctx, 7*time.Second)
+		db, err := pgxpool.New(setup, dsn)
+		if err != nil {
+			cancel()
+			return errors.New("DATABASE_URL inválida")
+		}
+		defer db.Close()
+		_, err = db.Exec(setup, dashboardSchema)
+		cancel()
+		if err != nil {
+			return errors.New("falha ao preparar o banco do bot. Verifique a conexão e as permissões do PostgreSQL")
+		}
+		store := dashboardStore{db: db}
+		botCtx, stop := context.WithCancel(ctx)
+		service := moderator{
+			store: store, bot: bot, client: client, token: token,
+			geminiKey: strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+			python:    strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			service.run(botCtx)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
+		if addr != "" {
+			return runDashboard(ctx, addr, service)
+		}
 	}
 	if err := notifyReady(); err != nil {
 		return fmt.Errorf("falha ao sinalizar prontidão ao systemd: %w", err)
@@ -67,10 +104,27 @@ func telegramIdentity(ctx context.Context, client *http.Client, token string) (t
 }
 
 func telegramGet(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
-	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/bot" + token + "/" + method, RawQuery: params.Encode()}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	return telegramRequest(ctx, client, token, method, http.MethodGet, params, result)
+}
+
+func telegramPost(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
+	return telegramRequest(ctx, client, token, method, http.MethodPost, params, result)
+}
+
+func telegramRequest(ctx context.Context, client *http.Client, token, method, verb string, params url.Values, result any) error {
+	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/bot" + token + "/" + method}
+	var data string
+	if verb == http.MethodGet {
+		endpoint.RawQuery = params.Encode()
+	} else {
+		data = params.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, verb, endpoint.String(), strings.NewReader(data))
 	if err != nil {
 		return errors.New("falha ao preparar a solicitação ao Telegram")
+	}
+	if verb == http.MethodPost {
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	response, err := client.Do(request)
 	if err != nil {

@@ -4,6 +4,12 @@
 !main.go
 !dashboard.go
 !dashboard_store.go
+!moderation.go
+!nudity.go
+!spam.go
+!moderation/
+!moderation/nudity.py
+!moderation/requirements.txt
 !dashboard/
 !dashboard/**
 !assets/

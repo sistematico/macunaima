@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,20 +51,57 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 
 	const basePath = "/macunaima"
+	var auditAttempts atomic.Int32
 	panel := dashboard{
 		store: dashboardStore{db: testDB}, bot: telegramBot{ID: 123, Username: "MacunaimaBot"},
-		csrf: "teste-csrf", basePath: basePath,
+		csrf: "teste-csrf", basePath: basePath, spamReady: true,
 		client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
 			result := `{"status":"administrator"}`
 			id := r.URL.Query().Get("chat_id")
-			if strings.HasSuffix(r.URL.Path, "/getChat") {
+			switch {
+			case r.URL.Host == "generativelanguage.googleapis.com":
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || r.Header.Get("x-goog-api-key") != "teste" {
+					t.Fatal("requisição Gemini inválida")
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
+					`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"spam\": true}"}]}}]}`))}, nil
+			case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-101" || r.Form.Get("message_id") != "42" {
+					t.Fatalf("remoção inesperada: %v", r.Form)
+				}
+				result = "true"
+			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-303" ||
+					!strings.Contains(r.Form.Get("text"), "Mensagem removida") {
+					t.Errorf("publicação inesperada: %v", r.Form)
+				}
+				if auditAttempts.Add(1) == 1 {
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+				}
+				if !strings.Contains(r.Form.Get("text"), "Publicação reenviada após falha") {
+					t.Error("a publicação deve informar a falha anterior")
+				}
+				result = `{"message_id":77}`
+			case strings.HasSuffix(r.URL.Path, "/getChat"):
 				title := "Grupo Rio"
 				if id == "-202" {
 					title = "Grupo Serra"
 				}
 				result = `{"id":` + id + `,"title":"` + title + `","type":"supergroup"}`
-			} else if r.URL.Query().Get("user_id") != "123" {
-				t.Error("getChatMember deve consultar o próprio bot")
+				if id == "-303" {
+					result = `{"id":-303,"type":"channel"}`
+				}
+			case id == "-303" && r.URL.Query().Get("user_id") == "123":
+				result = `{"status":"administrator","can_post_messages":true}`
+			case r.URL.Query().Get("user_id") == "456":
+				result = `{"status":"member"}`
+			case r.URL.Query().Get("user_id") == "1234":
+				result = `{"status":"administrator"}`
+			case r.URL.Query().Get("user_id") == "789":
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+			case r.URL.Query().Get("user_id") != "123":
+				t.Error("consulta inesperada a getChatMember")
 			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -95,6 +136,11 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatalf("gravação sem CSRF: HTTP %d", response.Code)
 	}
 	update.Set("csrf", panel.csrf)
+	if response := do("POST", "/groups/-101", update, true); response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("spam ativado sem canal de logs: HTTP %d", response.Code)
+	}
+	update.Set("log_channel_id", "-303")
+	update.Set("nudity", "on")
 	for range 2 {
 		response := do("POST", "/groups/-101", update, true)
 		if body := response.Body.String(); response.Code != 200 ||
@@ -132,6 +178,68 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if native.Code != http.StatusSeeOther || native.Header().Get("Location") != basePath+"/groups/-101?saved=1" {
 		t.Fatalf("redirecionamento sem HTMX: HTTP %d, %q", native.Code, native.Header().Get("Location"))
 	}
+
+	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste"}
+	var message telegramMessage
+	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Mensagem de teste"}`), &message); err != nil {
+		t.Fatal(err)
+	}
+	service.moderate(ctx, &message)
+	message.ID, message.From.ID = 43, 1234
+	service.moderate(ctx, &message)
+	message.ID, message.From.ID = 44, 789
+	service.moderate(ctx, &message)
+	group, events, err := panel.store.group(ctx, -101)
+	if err != nil || !group.NudityEnabled || group.LogChannelID != -303 {
+		t.Fatalf("configuração após a moderação: %+v %v", group, err)
+	}
+	expected := map[int64]string{42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
+	for _, event := range events {
+		if event.ChannelID != -303 || event.Delivered {
+			t.Errorf("evento fora da fila do grupo: %+v", event)
+		}
+		if event.Kind == expected[event.MessageID] {
+			delete(expected, event.MessageID)
+		}
+	}
+	if len(expected) != 0 {
+		t.Errorf("eventos de moderação ausentes: %v", expected)
+	}
+
+	if _, err := testDB.Exec(ctx, `UPDATE macunaima_group_events
+		SET next_attempt_at = now() + interval '1 hour' WHERE kind <> 'Mensagem removida'`); err != nil {
+		t.Fatal(err)
+	}
+	delivery, stop := context.WithTimeout(ctx, 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.deliverAudit(delivery)
+	}()
+	defer func() {
+		stop()
+		<-done
+	}()
+	waitDelivery := func(expectDelivered bool) {
+		t.Helper()
+		for delivery.Err() == nil {
+			var delivered bool
+			var failure string
+			err := testDB.QueryRow(delivery, `SELECT delivered_at IS NOT NULL, delivery_error
+				FROM macunaima_group_events WHERE kind = 'Mensagem removida'`).Scan(&delivered, &failure)
+			if err == nil && failure != "" && delivered == expectDelivered {
+				return
+			}
+			pause(delivery, 20*time.Millisecond)
+		}
+		t.Fatalf("estado de entrega não confirmado, publicado=%v", expectDelivered)
+	}
+	waitDelivery(false)
+	if _, err := testDB.Exec(ctx, `UPDATE macunaima_group_events
+		SET next_attempt_at = now() WHERE kind = 'Mensagem removida'`); err != nil {
+		t.Fatal(err)
+	}
+	waitDelivery(true)
 }
 
 func TestDashboardPublicRoute(t *testing.T) {
@@ -147,5 +255,23 @@ func TestDashboardPublicRoute(t *testing.T) {
 		if expected == http.StatusUnauthorized && !strings.HasPrefix(response.Header().Get("WWW-Authenticate"), `Basic realm="Macunaima"`) {
 			t.Error("a rota pública deve identificar a autenticação do painel")
 		}
+	}
+}
+
+func TestSpamInputUsesTelegramLinkPreferences(t *testing.T) {
+	message := telegramMessage{
+		Caption: "🌱 Veja https://example.org e saiba mais",
+		CaptionEntities: []telegramEntity{
+			{Type: "url", Offset: 8, Length: 19},
+			{Type: "text_link", URL: "https://hidden.example/path"},
+		},
+	}
+	redacted, hasLink := message.spamInput(false)
+	if !hasLink || strings.Contains(redacted, "example") || !strings.Contains(redacted, "e saiba mais") {
+		t.Fatalf("legenda com links desativados: %q", redacted)
+	}
+	included, hasLink := message.spamInput(true)
+	if !hasLink || !strings.Contains(included, "https://example.org") || !strings.Contains(included, "https://hidden.example/path") {
+		t.Fatalf("legenda com links ativados: %q", included)
 	}
 }

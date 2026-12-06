@@ -3,3 +3,4 @@
 .dev.vars
 .DS_Store
 /dist/
+/.venv/

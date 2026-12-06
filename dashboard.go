@@ -21,22 +21,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 //go:embed dashboard/*.html dashboard/static/* assets/macunaima-640x360.jpg
 var dashboardFiles embed.FS
 
-var dashboardTemplates = template.Must(template.ParseFS(dashboardFiles, "dashboard/*.html"))
+var dashboardTemplates = template.Must(template.New("").Funcs(template.FuncMap{"auditTitle": auditTitle}).
+	ParseFS(dashboardFiles, "dashboard/*.html"))
 var dashboardPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)*$`)
 
 type dashboard struct {
-	store    dashboardStore
-	bot      telegramBot
-	client   *http.Client
-	token    string
-	csrf     string
-	basePath string
+	store     dashboardStore
+	bot       telegramBot
+	client    *http.Client
+	token     string
+	csrf      string
+	basePath  string
+	spamReady bool
 }
 
 type dashboardView struct {
@@ -50,14 +51,15 @@ type dashboardView struct {
 	Error         string
 	RegisterError string
 	Saved         bool
+	ChannelInput  string
+	SpamReady     bool
 	dashboardGroups
 }
 
-func runDashboard(ctx context.Context, addr string, client *http.Client, token string, bot telegramBot) error {
-	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+func runDashboard(ctx context.Context, addr string, service moderator) error {
 	password := os.Getenv("DASHBOARD_PASSWORD")
-	if dsn == "" || password == "" {
-		return errors.New("defina DATABASE_URL e DASHBOARD_PASSWORD para habilitar o painel")
+	if password == "" {
+		return errors.New("defina DASHBOARD_PASSWORD para habilitar o painel")
 	}
 	username := strings.TrimSpace(os.Getenv("DASHBOARD_USER"))
 	if username == "" {
@@ -68,20 +70,8 @@ func runDashboard(ctx context.Context, addr string, client *http.Client, token s
 		return errors.New("DASHBOARD_BASE_PATH deve conter segmentos separados por barras, como /macunaima")
 	}
 
-	setup, cancel := context.WithTimeout(ctx, 7*time.Second)
-	db, err := pgxpool.New(setup, dsn)
-	if err != nil {
-		cancel()
-		return errors.New("DATABASE_URL inválida")
-	}
-	defer db.Close()
-	_, err = db.Exec(setup, dashboardSchema)
-	cancel()
-	if err != nil {
-		return errors.New("falha ao preparar o banco do painel; verifique a conexão e as permissões do PostgreSQL")
-	}
-
-	panel := dashboard{store: dashboardStore{db: db}, bot: bot, client: client, token: token, csrf: rand.Text(), basePath: basePath}
+	panel := dashboard{store: service.store, bot: service.bot, client: service.client, token: service.token,
+		csrf: rand.Text(), basePath: basePath, spamReady: service.geminiKey != ""}
 	server := &http.Server{
 		Handler: panel.handler(username, password), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
@@ -169,6 +159,7 @@ func dashboardAsset(path string) http.HandlerFunc {
 func (d dashboard) render(w http.ResponseWriter, r *http.Request, fragment, page string, status int, view dashboardView) {
 	var html bytes.Buffer
 	view.BotName, view.CSRF, view.BasePath = d.bot.Username, d.csrf, d.basePath
+	view.SpamReady = d.spamReady
 	name := page
 	if r.Header.Get("HX-Request") == "true" && fragment != "" {
 		name = fragment
@@ -222,6 +213,11 @@ func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 			message = "Não foi possível salvar o grupo. Tente novamente."
 		}
+		if existing, err := d.store.settings(r.Context(), id); err == nil {
+			d.auditFailure(r.Context(), existing, "Falha no cadastro", message)
+		} else {
+			log.Printf("grupo=%d falha no cadastro: %s", id, message)
+		}
 	}
 
 	view := dashboardView{ChatID: chatID, RegisterError: message}
@@ -268,6 +264,7 @@ func (d dashboard) save(w http.ResponseWriter, r *http.Request) {
 	limit, err := strconv.Atoi(r.PostForm.Get("warning_limit"))
 	settings := groupSettings{
 		SpamEnabled: r.PostForm.Get("spam") == "on", InspectLinks: r.PostForm.Get("links") == "on",
+		NudityEnabled:  r.PostForm.Get("nudity") == "on",
 		CaptchaEnabled: r.PostForm.Get("captcha") == "on", WarningLimit: limit,
 	}
 	if err != nil {
@@ -288,31 +285,93 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		return
 	}
 	view := dashboardView{Group: group, Events: events}
+	if group.LogChannelID != 0 {
+		view.ChannelInput = strconv.FormatInt(group.LogChannelID, 10)
+	}
 	status := http.StatusOK
 	switch {
 	case err != nil:
 		view.Error, status = "Não foi possível carregar o grupo. Tente novamente.", http.StatusServiceUnavailable
-	case settings == nil:
-	case settings.WarningLimit < 1 || settings.WarningLimit > 10:
-		view.Group.groupSettings = *settings
-		view.Error, status = "O limite de avisos deve ficar entre 1 e 10.", http.StatusUnprocessableEntity
-	default:
-		view.Group.groupSettings = *settings
-		if err := d.store.save(r.Context(), id, *settings); err != nil {
-			view.Error, status = "Não foi possível salvar as preferências. Tente novamente.", http.StatusServiceUnavailable
-		} else if r.Header.Get("HX-Request") != "true" {
-			http.Redirect(w, r, d.basePath+r.URL.Path+"?saved=1", http.StatusSeeOther)
-			return
+		if group.ID != 0 {
+			d.auditFailure(r.Context(), group, "Falha ao carregar o painel do grupo", view.Error)
 		} else {
-			group, events, err := d.store.group(r.Context(), id)
-			view.Saved = true
-			if err == nil {
-				view.Group, view.Events = group, events
+			log.Printf("grupo=%d falha ao carregar o painel do grupo", id)
+		}
+	case settings == nil:
+	default:
+		view.ChannelInput = strings.TrimSpace(r.PostForm.Get("log_channel_id"))
+		view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
+		view.Group.groupSettings = *settings
+		switch {
+		case view.Error != "":
+			status = http.StatusUnprocessableEntity
+		default:
+			if err := d.store.save(r.Context(), id, *settings); err != nil {
+				view.Error, status = "Não foi possível salvar as preferências. Tente novamente.", http.StatusServiceUnavailable
+			} else if r.Header.Get("HX-Request") != "true" {
+				http.Redirect(w, r, d.basePath+r.URL.Path+"?saved=1", http.StatusSeeOther)
+				return
+			} else {
+				group, events, err := d.store.group(r.Context(), id)
+				view.Saved = true
+				if err == nil {
+					view.Group, view.Events = group, events
+				}
 			}
+		}
+		if view.Error != "" {
+			d.auditFailure(r.Context(), group, "Falha ao atualizar preferências", view.Error)
 		}
 	}
 	if settings == nil && err == nil && r.URL.Query().Get("saved") == "1" {
 		view.Saved = true
 	}
 	d.render(w, r, "group", "detail", status, view)
+}
+
+func (d dashboard) auditFailure(ctx context.Context, group dashboardGroup, kind, detail string) {
+	audit := moderator{store: d.store, client: d.client, token: d.token}
+	audit.record(ctx, group, 0, kind, detail)
+}
+
+func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {
+	if settings.WarningLimit < 1 || settings.WarningLimit > 10 {
+		return "O limite de avisos deve ficar entre 1 e 10."
+	}
+	if settings.SpamEnabled && !d.spamReady {
+		return "Configure GEMINI_API_KEY no serviço do bot para habilitar o anti-spam."
+	}
+	if input == "" {
+		if settings.SpamEnabled || settings.NudityEnabled {
+			return "Configure um canal de logs para ativar a moderação."
+		}
+		return ""
+	}
+	id, err := strconv.ParseInt(input, 10, 64)
+	if err != nil || id >= 0 {
+		return "Informe o ID numérico do canal, começando com um sinal de menos."
+	}
+	settings.LogChannelID = id
+	if id == previousChannel {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	params := url.Values{"chat_id": {strconv.FormatInt(id, 10)}}
+	var chat struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id || chat.Type != "channel" {
+		return "O Telegram não confirmou o canal. Confira o ID e adicione o bot ao canal."
+	}
+	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
+	var member telegramMember
+	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+		return "Não foi possível verificar as permissões do bot no canal."
+	}
+	if member.Status != "creator" && (member.Status != "administrator" || !member.CanPostMessages) {
+		return "Dê ao bot a permissão de publicar mensagens no canal."
+	}
+	return ""
 }

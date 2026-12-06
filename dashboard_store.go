@@ -15,6 +15,8 @@ var dashboardSchema string
 type groupSettings struct {
 	SpamEnabled    bool
 	InspectLinks   bool
+	NudityEnabled  bool
+	LogChannelID   int64
 	CaptchaEnabled bool
 	WarningLimit   int
 }
@@ -32,8 +34,13 @@ type dashboardGroups struct {
 }
 
 type groupEvent struct {
-	Kind      string
-	CreatedAt time.Time
+	Kind          string
+	Detail        string
+	MessageID     int64
+	ChannelID     int64
+	Delivered     bool
+	DeliveryError string
+	CreatedAt     time.Time
 }
 
 type dashboardStore struct {
@@ -43,13 +50,14 @@ type dashboardStore struct {
 func (s dashboardStore) list(ctx context.Context, search string) (dashboardGroups, error) {
 	var result dashboardGroups
 	if err := s.db.QueryRow(ctx, `
-		SELECT count(*), count(*) FILTER (WHERE spam_enabled)
+		SELECT count(*), count(*) FILTER (WHERE spam_enabled AND log_channel_id IS NOT NULL)
 		FROM macunaima_groups`).Scan(&result.Total, &result.Configured); err != nil {
 		return result, err
 	}
 
 	rows, err := s.db.Query(ctx, `
-		SELECT id, title, spam_enabled FROM macunaima_groups
+		SELECT id, title, spam_enabled AND log_channel_id IS NOT NULL,
+		       nudity_enabled AND log_channel_id IS NOT NULL FROM macunaima_groups
 		WHERE strpos(lower(title), lower($1)) > 0 OR strpos(id::text, $1) > 0
 		ORDER BY lower(title), id`, search)
 	if err != nil {
@@ -57,7 +65,7 @@ func (s dashboardStore) list(ctx context.Context, search string) (dashboardGroup
 	}
 	result.Groups, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardGroup, error) {
 		var group dashboardGroup
-		err := row.Scan(&group.ID, &group.Title, &group.SpamEnabled)
+		err := row.Scan(&group.ID, &group.Title, &group.SpamEnabled, &group.NudityEnabled)
 		return group, err
 	})
 	return result, err
@@ -74,25 +82,34 @@ func (s dashboardStore) register(ctx context.Context, group dashboardGroup) erro
 	return err
 }
 
-func (s dashboardStore) group(ctx context.Context, id int64) (dashboardGroup, []groupEvent, error) {
+func (s dashboardStore) settings(ctx context.Context, id int64) (dashboardGroup, error) {
 	var group dashboardGroup
 	err := s.db.QueryRow(ctx, `
-		SELECT id, title, spam_enabled, inspect_links, captcha_enabled, warning_limit
+		SELECT id, title, spam_enabled, inspect_links, nudity_enabled, COALESCE(log_channel_id, 0),
+		       captcha_enabled, warning_limit
 		FROM macunaima_groups WHERE id = $1`, id).
-		Scan(&group.ID, &group.Title, &group.SpamEnabled, &group.InspectLinks, &group.CaptchaEnabled, &group.WarningLimit)
+		Scan(&group.ID, &group.Title, &group.SpamEnabled, &group.InspectLinks, &group.NudityEnabled,
+			&group.LogChannelID, &group.CaptchaEnabled, &group.WarningLimit)
+	return group, err
+}
+
+func (s dashboardStore) group(ctx context.Context, id int64) (dashboardGroup, []groupEvent, error) {
+	group, err := s.settings(ctx, id)
 	if err != nil {
 		return group, nil, err
 	}
 
 	rows, err := s.db.Query(ctx, `
-		SELECT kind, created_at FROM macunaima_group_events
+		SELECT kind, detail, COALESCE(message_id, 0), COALESCE(channel_id, 0),
+		       delivered_at IS NOT NULL, delivery_error, created_at FROM macunaima_group_events
 		WHERE group_id = $1 ORDER BY id DESC LIMIT 20`, id)
 	if err != nil {
 		return group, nil, err
 	}
 	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (groupEvent, error) {
 		var event groupEvent
-		err := row.Scan(&event.Kind, &event.CreatedAt)
+		err := row.Scan(&event.Kind, &event.Detail, &event.MessageID, &event.ChannelID,
+			&event.Delivered, &event.DeliveryError, &event.CreatedAt)
 		return event, err
 	})
 	return group, events, err
@@ -100,15 +117,27 @@ func (s dashboardStore) group(ctx context.Context, id int64) (dashboardGroup, []
 
 func (s dashboardStore) save(ctx context.Context, id int64, settings groupSettings) error {
 	_, err := s.db.Exec(ctx, `
-		WITH updated AS (
-			UPDATE macunaima_groups
-			SET spam_enabled = $2, inspect_links = $3, captcha_enabled = $4, warning_limit = $5
-			WHERE id = $1
-			  AND (spam_enabled, inspect_links, captcha_enabled, warning_limit)
-			      IS DISTINCT FROM ($2::boolean, $3::boolean, $4::boolean, $5::smallint)
-			RETURNING id
+		WITH previous AS (
+			SELECT id, log_channel_id FROM macunaima_groups WHERE id = $1 FOR UPDATE
+		), updated AS (
+			UPDATE macunaima_groups AS g
+			SET spam_enabled = $2, inspect_links = $3, captcha_enabled = $4, warning_limit = $5,
+			    nudity_enabled = $6, log_channel_id = NULLIF($7::bigint, 0)
+			FROM previous
+			WHERE g.id = previous.id
+			  AND (g.spam_enabled, g.inspect_links, g.captcha_enabled, g.warning_limit, g.nudity_enabled, g.log_channel_id)
+			      IS DISTINCT FROM ($2::boolean, $3::boolean, $4::boolean, $5::smallint,
+			                        $6::boolean, NULLIF($7::bigint, 0))
+			RETURNING g.id, previous.log_channel_id AS old_channel, g.log_channel_id AS new_channel
+		), queued AS (
+			UPDATE macunaima_group_events e
+			SET channel_id = updated.new_channel
+			FROM updated
+			WHERE e.group_id = updated.id AND e.channel_id IS NULL AND updated.new_channel IS NOT NULL
 		)
-		INSERT INTO macunaima_group_events (group_id, kind)
-		SELECT id, 'settings' FROM updated`, id, settings.SpamEnabled, settings.InspectLinks, settings.CaptchaEnabled, settings.WarningLimit)
+		INSERT INTO macunaima_group_events (group_id, kind, channel_id)
+		SELECT id, 'settings', COALESCE(new_channel, old_channel) FROM updated`,
+		id, settings.SpamEnabled, settings.InspectLinks, settings.CaptchaEnabled, settings.WarningLimit,
+		settings.NudityEnabled, settings.LogChannelID)
 	return err
 }

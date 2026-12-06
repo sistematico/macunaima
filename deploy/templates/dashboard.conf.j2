@@ -6,6 +6,7 @@ After=macunaima-postgres.service
 Environment="DASHBOARD_ADDR=127.0.0.1:18080"
 Environment="DASHBOARD_BASE_PATH=/macunaima"
 Environment="DASHBOARD_USER=admin"
+Environment="NUDITY_PYTHON=/opt/macunaima-nudity/bin/python"
 Environment="DATABASE_URL=postgres://macunaima@127.0.0.1:55432/macunaima?sslmode=disable"
 EnvironmentFile=/etc/macunaima/postgres.env
 EnvironmentFile=/etc/macunaima/dashboard.env

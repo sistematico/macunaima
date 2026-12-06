@@ -2,51 +2,61 @@
 
 ![Macunaíma](./assets/macunaima.jpg)
 
-Macunaíma é um projeto de bot de moderação para grupos do Telegram. O objetivo é usar o Google Gemini para detectar spam em mensagens e links e remover automaticamente o conteúdo identificado.
+Macunaíma é um bot de moderação para grupos do Telegram. Ele remove spam identificado pelo Google Gemini e nudez detectada localmente em fotos e vídeos. Cada grupo controla os filtros e o canal de logs pelo painel.
 
-O processo Go valida `BOT_TOKEN` com o Telegram na inicialização e pode servir o painel administrativo no mesmo binário. A moderação de mensagens ainda está pendente. A implementação original em TypeScript está no branch `ts`.
+O processo Go valida `BOT_TOKEN` na inicialização e recebe mensagens novas e editadas via `getUpdates`. O mesmo binário também serve o painel administrativo. A implementação original em TypeScript está no branch `ts`.
 
 ## Painel com Podman
 
-O painel usa Go 1.25, PostgreSQL e HTMX 4.0.2. Ele verifica se o bot é administrador ao cadastrar um grupo, permite buscar grupos por nome ou ID e mantém preferências e histórico de alterações por grupo. Detecção de spam, análise de links, captcha e limite de avisos ficam salvos como preferências enquanto o motor de moderação está em desenvolvimento. [HTMX 4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
+O painel usa Go 1.25, PostgreSQL e HTMX 4.0.2. Ele permite buscar grupos por nome ou ID, configurar os filtros e consultar os últimos 20 eventos de cada grupo. O bot aplica as preferências salvas às próximas mensagens e usa o PostgreSQL para manter o histórico e a fila de entrega dos logs. [HTMX 4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
 
 1. Instale o Make, o Podman e um provedor do Compose, como `podman-compose`. Se o projeto ainda estiver sem um arquivo `.env`, use `.env.example` como ponto de partida. [Documentação do Podman Compose](https://docs.podman.io/en/latest/markdown/podman-compose.1.html)
-2. Preencha `BOT_TOKEN` e defina senhas diferentes para `DASHBOARD_PASSWORD` e `POSTGRES_PASSWORD`. O nome de usuário do painel usa `admin` por padrão.
+2. Preencha `BOT_TOKEN` e defina senhas diferentes para `DASHBOARD_PASSWORD` e `POSTGRES_PASSWORD`. Para ativar o anti-spam, preencha também `GEMINI_API_KEY` com uma chave do Google AI Studio. O nome de usuário do painel usa `admin` por padrão.
 3. Inicie o bot e o banco com `make local-up` e abra [http://127.0.0.1:8080](http://127.0.0.1:8080).
-4. No Telegram, adicione o bot ao grupo e promova-o a administrador. No painel, cadastre o ID numérico do grupo, incluindo o sinal de menos. O ID aparece em `chat.id` nas atualizações do Telegram, por exemplo em `my_chat_member.chat.id` quando o bot é promovido. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+4. Adicione o bot ao grupo como administrador com permissão de apagar mensagens. No painel, cadastre o ID numérico do grupo, incluindo o sinal de menos.
+5. Adicione o bot como administrador de um canal do Telegram e habilite a permissão **Publicar mensagens**. Abra o grupo no painel, preencha **ID do canal de logs** com o ID numérico negativo do canal, selecione os filtros e salve. O painel valida o tipo do chat e as permissões do bot ao cadastrar ou trocar o canal. Grupos que já tinham filtros configurados precisam cadastrar um canal para iniciar a moderação.
 
 O PostgreSQL roda na rede interna do Compose. Use `make local-status` para conferir os contêineres, `make local-logs` para acompanhar os logs e `make local-down` para encerrar o ambiente. O volume `postgres-data` preserva os dados. Use `make help` para listar os comandos e `make test` para executar os testes Go.
 
-Se você precisar descobrir o ID, rode o trecho abaixo no Bash logo após promover o bot. Ele solicita o token sem exibi-lo e lista o ID e o nome dos grupos nas atualizações de entrada ou promoção. Use-o com bots que recebem atualizações via `getUpdates`. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+Para descobrir os IDs, pare temporariamente a instância do bot que usa o token. Rode o trecho abaixo no Bash para habilitar as atualizações de administração, promova o bot no grupo ou no canal e rode o trecho de novo. Ele solicita o token sem exibi-lo e lê os IDs de `my_chat_member.chat` e `channel_post.chat`. Reinicie a instância depois de copiar os IDs. Use uma instância de polling por token e remova um eventual webhook antes de iniciar o bot. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
 
 ```bash
 read -rs -p 'Token do bot: ' macunaima_token
 printf '\n'
 printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$macunaima_token" |
-  curl -fsS --config - |
-  jq -r '.result[] | .my_chat_member.chat? // empty | select(.type == "group" or .type == "supergroup") | [.id, .title] | @tsv'
+  curl -fsS --config - --get --data-urlencode 'allowed_updates=["my_chat_member","channel_post"]' |
+  jq -r '.result[] | (.my_chat_member.chat // .channel_post.chat // empty) | [.type, .id, .title] | @tsv'
 unset macunaima_token
 ```
 
 ### Usar um PostgreSQL existente
 
-Ao executar `go run .` ou o binário da VPS, exporte `DASHBOARD_ADDR=127.0.0.1:8080`, `DATABASE_URL` e `DASHBOARD_PASSWORD` junto de `BOT_TOKEN`. O usuário do banco precisa poder criar as tabelas na primeira inicialização. Se `DASHBOARD_ADDR` estiver vazia, o processo inicia em modo bot.
+Ao executar `go run .` ou o binário fora do contêiner, exporte `BOT_TOKEN` e `DATABASE_URL`. Defina `GEMINI_API_KEY` para o filtro de spam. Para servir o painel, defina também `DASHBOARD_ADDR=127.0.0.1:8080` e `DASHBOARD_PASSWORD`. Com `DATABASE_URL` e sem `DASHBOARD_ADDR`, o serviço modera usando as preferências já salvas. O usuário do banco precisa poder criar e atualizar as tabelas durante a inicialização.
+
+Para habilitar a análise de nudez fora do contêiner, instale `ffmpeg` e `ffprobe` no `PATH`, crie um ambiente virtual com Python 3.10 ou superior e exporte o caminho absoluto do interpretador em `NUDITY_PYTHON`. O padrão é o `python3` disponível no `PATH`.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r moderation/requirements.txt
+export NUDITY_PYTHON="$PWD/.venv/bin/python"
+```
 
 Em uma instalação atrás de proxy, use `DASHBOARD_BASE_PATH` para servir o painel sob um prefixo como `/macunaima`.
 
-## Escopo da versão em Go
+## Moderação e auditoria
 
-- Detectar e remover mensagens de spam, com isenção para administradores do grupo.
-- Registrar avisos por usuário e aplicar a punição configurada quando o limite for atingido.
-- Verificar novos membros com um captcha de boas-vindas.
-- Permitir configurações e registros de moderação por grupo.
+- **Spam.** O bot envia o texto ou a legenda ao Gemini 3.1 Flash-Lite e só age sobre um veredito booleano válido. Com **Análise de links** ativada, inclui os endereços visíveis e os destinos ocultos em links do Telegram. O bot analisa os endereços como texto, sem navegar nos sites. Com a opção desligada, retira da análise as URLs identificadas. [Saídas estruturadas do Gemini](https://ai.google.dev/gemini-api/docs/structured-output)
+- **Nudez.** O bot baixa fotos e vídeos de até 20 MB pela API do Telegram. O FFmpeg prepara uma imagem por foto ou até 24 quadros distribuídos pelo vídeo, com frequência máxima de um quadro por segundo. O avmosaic 0.1.2 roda em CPU com o modelo NudeNet 320n e sinaliza classes explícitas a partir de 0,60 de confiança. A análise também aceita vídeos circulares, animações e documentos de mídia em formatos suportados. As mídias ficam em arquivos temporários e são removidas ao fim da análise. A amostragem pode perder cenas breves, e a classificação pode ter falsos positivos. [avmosaic](https://pypi.org/project/avmosaic/0.1.2/) · [Limite de download do Telegram](https://core.telegram.org/bots/api#getfile)
+- **Remoção.** Uma detecção positiva de qualquer filtro basta para tentar apagar a mensagem. Quando um filtro falha, o outro ainda pode produzir um veredito. Administradores e mensagens publicadas em nome de um chat com autoria individual oculta são isentos. Falhas ao verificar o autor preservam a mensagem. Captcha e limite de avisos continuam como preferências reservadas.
+- **Auditoria.** O canal recebe alterações do painel, resultados das análises, isenções, tentativas de remoção, remoções e erros. Cada evento identifica o grupo e, quando aplicável, a mensagem. O histórico e o canal recebem metadados e mensagens de erro resumidas, sem copiar textos, URLs, arquivos nem credenciais. Ao configurar o canal, registros anteriores sem destino entram na fila.
+- **Falhas de publicação.** A fila fica no PostgreSQL e tenta publicar de novo um minuto após cada falha. A entrega posterior registra a falha anterior. Um envio sem confirmação pode ser repetido com o mesmo ID de evento. Eventos já associados a um canal mantêm aquele destino após trocas no painel. Durante falhas ao gravar no banco, o serviço tenta publicar diretamente se já tiver o ID do canal. Falhas gerais sem destino conhecido aparecem no log do processo.
 
 ## Preparar o ambiente
 
 - Instale o [Go](https://go.dev/dl/) 1.25 ou mais recente.
 - No Telegram, fale com [@BotFather](https://t.me/BotFather), use `/newbot` e guarde o token do bot.
 - Gere uma chave de API no [Google AI Studio](https://aistudio.google.com/apikey).
-- Ao adicionar o bot ao grupo, promova-o a administrador com permissões para apagar mensagens e restringir membros.
+- Ao adicionar o bot ao grupo, promova-o a administrador com permissão para apagar mensagens.
 
 Guarde o token do Telegram e a chave do Google Gemini fora do controle de versão.
 
@@ -70,6 +80,8 @@ printf '\n'
 MACUNAIMA_BOT_TOKEN="$macunaima_token" make vps-deploy
 unset macunaima_token
 ```
+
+Para habilitar o filtro de spam na VPS, adicione `GEMINI_API_KEY` ao arquivo privado `/etc/macunaima.env` e reinicie `macunaima.service`. O playbook instala o FFmpeg e prepara o ambiente Python do avmosaic em `/opt/macunaima-nudity`. Em instalações existentes, rode `make vps-provision` para instalar essas dependências antes da primeira atualização que usa a análise de mídia.
 
 O DNS de `bots.paxa.dev` deve apontar para a origem `ate`. Libere as portas 80 e 443 para o Caddy emitir o certificado. Com o proxy do Cloudflare, use **Full (strict)** após a emissão do certificado na origem. Entre no painel com o usuário `admin` e consulte a senha por uma sessão SSH administrativa com `ssh root@ate cat /etc/macunaima/dashboard.env`.
 

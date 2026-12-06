@@ -9,6 +9,7 @@ services:
     restart: on-failure
     environment:
       BOT_TOKEN: ${BOT_TOKEN:?Defina BOT_TOKEN no arquivo .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       DASHBOARD_ADDR: 0.0.0.0:8080
       DASHBOARD_USER: ${DASHBOARD_USER:-admin}
       DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?Defina DASHBOARD_PASSWORD no arquivo .env}

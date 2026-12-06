@@ -16,3 +16,19 @@ CREATE TABLE IF NOT EXISTS macunaima_group_events (
 
 CREATE INDEX IF NOT EXISTS macunaima_group_events_recent
     ON macunaima_group_events (group_id, id DESC);
+
+ALTER TABLE macunaima_groups
+    ADD COLUMN IF NOT EXISTS nudity_enabled boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS log_channel_id bigint CHECK (log_channel_id < 0);
+
+ALTER TABLE macunaima_group_events
+    ADD COLUMN IF NOT EXISTS detail text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS message_id bigint,
+    ADD COLUMN IF NOT EXISTS channel_id bigint,
+    ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
+    ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN IF NOT EXISTS delivery_error text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS macunaima_group_events_pending
+    ON macunaima_group_events (next_attempt_at, id)
+    WHERE channel_id IS NOT NULL AND delivered_at IS NULL;
