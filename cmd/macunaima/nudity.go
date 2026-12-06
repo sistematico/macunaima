@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 const (
 	maxTelegramFile = 20 * 1000 * 1000
+	maxLocalMedia   = 250 * 1000 * 1000
 	frameSize       = 320
 	maxVideoFrames  = 24
 	videoFormats    = "mov,matroska,webm,gif,avi,mpeg,mpegts,ogg"
@@ -29,6 +31,8 @@ const (
 
 //go:embed moderation/nudity.py
 var nudityScript string
+
+var errPublicMediaLimit = errors.New("mídia excede 20 MB na API pública do Telegram. Use a API local para analisar mídias maiores")
 
 func (m moderator) sendMediaDebug(parent context.Context, groupID, messageID int64, mediaType string, elapsed time.Duration, nude bool, analysisErr error) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
@@ -80,20 +84,15 @@ func (message telegramMessage) media() (*telegramFile, string) {
 func (m moderator) detectNudity(parent context.Context, file telegramFile, mediaType string) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
-	media, err := os.CreateTemp("", "macunaima-media-*")
-	if err != nil {
-		return false, errors.New("falha ao criar o arquivo temporário")
-	}
-	defer os.Remove(media.Name())
-	err = m.downloadMedia(ctx, media, file)
-	closeErr := media.Close()
+	media, err := m.openMedia(ctx, file)
 	if err != nil {
 		return false, err
 	}
-	if closeErr != nil {
-		return false, errors.New("falha ao gravar a mídia temporária")
+	if !m.telegram.isLocal() {
+		defer os.Remove(media.Name())
 	}
-	frames, err := extractFrames(ctx, media.Name(), mediaType)
+	defer media.Close()
+	frames, err := extractFrames(ctx, media, mediaType, m.telegram.isLocal())
 	if err != nil {
 		return false, err
 	}
@@ -120,25 +119,67 @@ func (m moderator) detectNudity(parent context.Context, file telegramFile, media
 	}
 }
 
-func (m moderator) downloadMedia(ctx context.Context, output io.Writer, file telegramFile) error {
-	if file.Size > maxTelegramFile {
-		return errors.New("mídia excede 20 MB")
+func (m moderator) openMedia(ctx context.Context, file telegramFile) (*os.File, error) {
+	client := *m.client
+	limit := int64(maxTelegramFile)
+	limitErr := errPublicMediaLimit
+	if m.telegram.isLocal() {
+		limit = maxLocalMedia
+		limitErr = errors.New("mídia excede o limite local de 250 MB")
+		// No modo local, o Telegram pode baixar o arquivo antes de responder.
+		client.Timeout = 0
+	}
+	if file.Size > limit {
+		return nil, limitErr
 	}
 	var remote struct {
 		Path string `json:"file_path"`
 		Size int64  `json:"file_size"`
 	}
-	if err := telegramGet(ctx, m.client, m.token, "getFile", url.Values{"file_id": {file.ID}}, &remote); err != nil {
-		return fmt.Errorf("falha ao obter a mídia: %w", err)
+	if err := m.telegram.get(ctx, &client, m.token, "getFile", url.Values{"file_id": {file.ID}}, &remote); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("tempo limite ao obter a mídia do Telegram")
+		}
+		return nil, fmt.Errorf("falha ao obter a mídia: %w", err)
 	}
-	if remote.Size > maxTelegramFile {
-		return errors.New("mídia excede 20 MB")
+	if remote.Size > limit {
+		return nil, limitErr
+	}
+	if m.telegram.isLocal() {
+		if !filepath.IsAbs(remote.Path) {
+			return nil, errors.New("a API local do Telegram deve usar --local e retornar um caminho absoluto")
+		}
+		info, err := os.Stat(remote.Path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil, errors.New("mídia indisponível no disco. Verifique o caminho compartilhado e as permissões da API local")
+		}
+		if info.Size() > limit {
+			return nil, limitErr
+		}
+		media, err := os.Open(remote.Path)
+		if err != nil {
+			return nil, errors.New("falha ao abrir a mídia da API local. Verifique as permissões")
+		}
+		return media, nil
 	}
 	if remote.Path == "" || path.Clean(remote.Path) != remote.Path || path.IsAbs(remote.Path) ||
 		remote.Path == ".." || strings.HasPrefix(remote.Path, "../") {
-		return errors.New("o Telegram não retornou um caminho de arquivo válido")
+		return nil, errors.New("o Telegram não retornou um caminho de arquivo válido")
 	}
-	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/file/bot" + m.token + "/" + remote.Path}
+	media, err := os.CreateTemp("", "macunaima-media-*")
+	if err != nil {
+		return nil, errors.New("falha ao criar o arquivo temporário")
+	}
+	if err := m.downloadMedia(ctx, media, remote.Path); err != nil {
+		media.Close()
+		os.Remove(media.Name())
+		return nil, err
+	}
+	return media, nil
+}
+
+func (m moderator) downloadMedia(ctx context.Context, output io.Writer, remotePath string) error {
+	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/file/bot" + m.token + "/" + remotePath}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return errors.New("falha ao preparar o download da mídia")
@@ -152,50 +193,89 @@ func (m moderator) downloadMedia(ctx context.Context, output io.Writer, file tel
 		return fmt.Errorf("o download da mídia retornou HTTP %d", resp.StatusCode)
 	}
 	if resp.ContentLength > maxTelegramFile {
-		return errors.New("mídia excede 20 MB")
+		return errPublicMediaLimit
 	}
 	n, err := io.Copy(output, io.LimitReader(resp.Body, maxTelegramFile+1))
 	if err != nil || n == 0 {
 		return errors.New("falha ao gravar a mídia baixada")
 	}
 	if n > maxTelegramFile {
-		return errors.New("mídia excede 20 MB")
+		return errPublicMediaLimit
 	}
 	return nil
 }
 
-func extractFrames(ctx context.Context, filename, mediaType string) ([]byte, error) {
+func extractFrames(ctx context.Context, media *os.File, mediaType string, local bool) ([]byte, error) {
+	filename := media.Name()
+	command := func(name string, args ...string) *exec.Cmd {
+		cmd := mediaCommand(ctx, name, args...)
+		if local {
+			cmd.ExtraFiles = []*os.File{media}
+		}
+		return cmd
+	}
+	if local {
+		// O caminho do cache do Telegram pode conter o token do bot.
+		filename = "/proc/self/fd/3"
+	}
 	formats, count := photoFormats, 1
 	filter := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
 		frameSize, frameSize, frameSize, frameSize)
+	var duration float64
+	var seek bool
 	if mediaType == "vídeo" {
 		formats, count = videoFormats, maxVideoFrames
-		probe := mediaCommand(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file",
+		probe := command("ffprobe", "-v", "error", "-protocol_whitelist", "file",
 			"-format_whitelist", formats, "-show_entries", "format=duration",
 			"-of", "default=noprint_wrappers=1:nokey=1", filename)
 		result, err := probe.Output()
-		duration, parseErr := strconv.ParseFloat(strings.TrimSpace(string(result)), 64)
 		if err != nil {
 			return nil, errors.New("falha ao inspecionar o vídeo com ffprobe")
 		}
+		var parseErr error
+		duration, parseErr = strconv.ParseFloat(strings.TrimSpace(string(result)), 64)
 		if parseErr != nil || duration <= 0 || math.IsInf(duration, 0) || math.IsNaN(duration) {
 			return nil, errors.New("o vídeo não informou uma duração válida")
 		}
-		fps := math.Min(1, float64(count)/duration)
-		filter = fmt.Sprintf("fps=%.9f:start_time=0:round=up:eof_action=pass,%s", fps, filter)
+		info, err := media.Stat()
+		if err != nil {
+			return nil, errors.New("falha ao consultar o tamanho do vídeo")
+		}
+		seek = info.Size() > maxTelegramFile
+		if !seek {
+			fps := math.Min(1, float64(count)/duration)
+			filter = fmt.Sprintf("fps=%.9f:start_time=0:round=up:eof_action=pass,%s", fps, filter)
+		}
 	}
-	command := mediaCommand(ctx, "ffmpeg", "-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "file,pipe",
-		"-format_whitelist", formats, "-threads", "1", "-max_pixels", "16777216", "-i", filename,
-		"-map", "0:v:0", "-vf", filter, "-filter_threads", "1", "-frames:v", strconv.Itoa(count),
-		"-c:v", "rawvideo", "-pix_fmt", "bgr24", "-threads", "1", "-f", "rawvideo", "pipe:1")
-	data, err := command.Output()
-	if ctx.Err() == context.DeadlineExceeded {
-		return nil, errors.New("tempo limite da extração de quadros excedido")
+	extract := func(frameCount int, inputOptions ...string) ([]byte, error) {
+		args := []string{"-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "file,pipe",
+			"-format_whitelist", formats, "-threads", "1", "-max_pixels", "16777216"}
+		args = append(args, inputOptions...)
+		args = append(args, "-i", filename, "-map", "0:v:0", "-vf", filter, "-filter_threads", "1", "-frames:v", strconv.Itoa(frameCount),
+			"-c:v", "rawvideo", "-pix_fmt", "bgr24", "-threads", "1", "-f", "rawvideo", "pipe:1")
+		data, err := command("ffmpeg", args...).Output()
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, errors.New("tempo limite da extração de quadros excedido")
+		}
+		if err != nil || len(data) == 0 || len(data)%(frameSize*frameSize*3) != 0 {
+			return nil, errors.New("falha ao extrair quadros com FFmpeg ou formato de mídia incompatível")
+		}
+		return data, nil
 	}
-	if err != nil || len(data) == 0 || len(data)%(frameSize*frameSize*3) != 0 {
-		return nil, errors.New("falha ao extrair quadros com FFmpeg ou formato de mídia incompatível")
+	if !seek {
+		return extract(count)
 	}
-	return data, nil
+	interval := math.Max(1, duration/float64(count))
+	frames := make([]byte, 0, count*frameSize*frameSize*3)
+	for i := 0; i < count && float64(i)*interval < duration; i++ {
+		position := strconv.FormatFloat(float64(i)*interval, 'f', 6, 64)
+		frame, err := extract(1, "-ss", position)
+		if err != nil {
+			return nil, err
+		}
+		frames = append(frames, frame...)
+	}
+	return frames, nil
 }
 
 func mediaCommand(ctx context.Context, name string, args ...string) *exec.Cmd {

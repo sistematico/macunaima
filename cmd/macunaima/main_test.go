@@ -27,7 +27,7 @@ func TestTelegramIdentity(t *testing.T) {
 				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"result":{"id":123,"username":"MacunaimaBot"}}`)),
 			}, nil
 		})}
-		bot, err := telegramIdentity(t.Context(), client, token)
+		bot, err := (telegramEndpoint{}).identity(t.Context(), client, token)
 		if err != nil || bot.Username != "MacunaimaBot" || bot.ID != 123 {
 			t.Fatalf("identidade inesperada: %+v, erro %v", bot, err)
 		}
@@ -37,7 +37,7 @@ func TestTelegramIdentity(t *testing.T) {
 		client := &http.Client{Transport: telegramTransportFunc(func(request *http.Request) (*http.Response, error) {
 			return nil, errors.New(request.URL.String())
 		})}
-		_, err := telegramIdentity(t.Context(), client, token)
+		_, err := (telegramEndpoint{}).identity(t.Context(), client, token)
 		if err == nil || strings.Contains(err.Error(), token) {
 			t.Fatal("esperava erro de conexão com o token omitido")
 		}

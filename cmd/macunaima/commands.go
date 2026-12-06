@@ -125,7 +125,7 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 	params := chatParams(group.ID)
 	params.Set("message_ids", fmt.Sprintf("[%d,%d]", message.ID, target.ID))
 	var deleted bool
-	deleteErr := telegramPost(ctx, m.client, m.token, "deleteMessages", params, &deleted)
+	deleteErr := m.telegram.post(ctx, m.client, m.token, "deleteMessages", params, &deleted)
 	detail = fmt.Sprintf("Comando %d e mensagem original %d.", message.ID, target.ID)
 	if deleteErr != nil || !deleted {
 		m.record(ctx, group, target.ID, "Falha ao remover mensagens do /ban", detail)

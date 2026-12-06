@@ -47,6 +47,7 @@ type dashboard struct {
 	bot       telegramBot
 	client    *http.Client
 	token     string
+	telegram  telegramEndpoint
 	csrf      string
 	basePath  string
 	spamReady bool
@@ -82,7 +83,7 @@ func runDashboard(ctx context.Context, addr string, service moderator) error {
 		return errors.New("DASHBOARD_BASE_PATH deve conter segmentos separados por barras, como /macunaima")
 	}
 
-	panel := dashboard{store: service.store, bot: service.bot, client: service.client, token: service.token,
+	panel := dashboard{store: service.store, bot: service.bot, client: service.client, token: service.token, telegram: service.telegram,
 		csrf: rand.Text(), basePath: basePath, spamReady: service.geminiKey != ""}
 	server := &http.Server{
 		Handler: panel.handler(username, password), ReadHeaderTimeout: 5 * time.Second,
@@ -249,7 +250,7 @@ func (d dashboard) telegramGroup(parent context.Context, id int64) (dashboardGro
 		Title string `json:"title"`
 		Type  string `json:"type"`
 	}
-	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChat", params, &chat); err != nil {
 		return dashboardGroup{}, "O Telegram não retornou o grupo. Confira o ID e se o bot foi adicionado."
 	}
 	if chat.ID != id || chat.Title == "" || (chat.Type != "group" && chat.Type != "supergroup") {
@@ -259,7 +260,7 @@ func (d dashboard) telegramGroup(parent context.Context, id int64) (dashboardGro
 	var member struct {
 		Status string `json:"status"`
 	}
-	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
 		return dashboardGroup{}, "Não foi possível verificar o bot no grupo. Tente novamente."
 	}
 	if member.Status != "administrator" && member.Status != "creator" {
@@ -349,7 +350,7 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 }
 
 func (d dashboard) auditFailure(ctx context.Context, group dashboardGroup, kind, detail string) {
-	audit := moderator{store: d.store, client: d.client, token: d.token}
+	audit := moderator{store: d.store, client: d.client, token: d.token, telegram: d.telegram}
 	audit.record(ctx, group, 0, kind, detail)
 }
 
@@ -404,12 +405,12 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 		ID   int64  `json:"id"`
 		Type string `json:"type"`
 	}
-	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id || chat.Type != "channel" {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id || chat.Type != "channel" {
 		return "O Telegram não confirmou o canal. Confira o ID e adicione o bot ao canal."
 	}
 	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
 	var member telegramMember
-	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
 		return "Não foi possível verificar as permissões do bot no canal."
 	}
 	if member.Status != "creator" && (member.Status != "administrator" || !member.CanPostMessages) {
@@ -426,7 +427,7 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64) s
 		ID   int64  `json:"id"`
 		Type string `json:"type"`
 	}
-	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id {
 		return "Não foi possível verificar o grupo no Telegram. Tente novamente."
 	}
 	if chat.Type != "supergroup" {
@@ -434,7 +435,7 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64) s
 	}
 	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
 	var member telegramMember
-	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+	if err := d.telegram.get(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
 		return "Não foi possível verificar as permissões do bot no grupo. Tente novamente."
 	}
 	if member.Status != "creator" && (member.Status != "administrator" || !member.CanRestrictMembers) {

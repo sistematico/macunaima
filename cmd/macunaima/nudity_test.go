@@ -1,15 +1,103 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLargeMediaUsesLocalTelegramFile(t *testing.T) {
+	const fileSize = maxTelegramFile + 1
+	filename := filepath.Join(t.TempDir(), "video.mp4")
+	media, err := os.Create(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := media.Truncate(fileSize); err != nil {
+		media.Close()
+		t.Fatal(err)
+	}
+	if err := media.Close(); err != nil {
+		t.Fatal(err)
+	}
+	api, err := parseTelegramEndpoint("http://127.0.0.1:8081/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	result, err := json.Marshal(map[string]any{"ok": true, "result": map[string]any{"file_path": filename, "file_size": fileSize}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := moderator{token: "token-teste", client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != http.MethodGet || r.URL.String() != "http://127.0.0.1:8081/bottoken-teste/getFile?file_id=video" {
+			t.Fatalf("solicitação inesperada: %s %s", r.Method, r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(result))}, nil
+	})}}
+	file := telegramFile{ID: "video", Size: fileSize}
+	if _, err := m.openMedia(t.Context(), file); !errors.Is(err, errPublicMediaLimit) || calls != 0 {
+		t.Fatalf("a API pública deve rejeitar a mídia antes da solicitação: chamadas=%d erro=%v", calls, err)
+	}
+	m.telegram = api
+	opened, err := m.openMedia(t.Context(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	if opened.Name() != filename || calls != 1 {
+		t.Fatalf("esperava ler o arquivo do cache após uma solicitação: arquivo=%q chamadas=%d", opened.Name(), calls)
+	}
+}
+
+func TestExtractFramesFromLargeLocalVideo(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("a API local usa descritores em /proc no Linux")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s indisponível", tool)
+		}
+	}
+	filename := filepath.Join(t.TempDir(), "video.avi")
+	cmd := mediaCommand(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x480:rate=10:duration=5",
+		"-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-threads", "1", filename)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("falha ao gerar vídeo: %v\n%s", err, output)
+	}
+	media, err := os.Open(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer media.Close()
+	info, err := media.Stat()
+	if err != nil || info.Size() <= maxTelegramFile {
+		t.Fatalf("vídeo de teste deve exceder 20 MB: info=%v erro=%v", info, err)
+	}
+	frames, err := extractFrames(t.Context(), media, "vídeo", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const frameBytes = frameSize * frameSize * 3
+	if len(frames) != 5*frameBytes {
+		t.Fatalf("tamanho dos quadros=%d, esperava %d", len(frames), 5*frameBytes)
+	}
+	if bytes.Equal(frames[:frameBytes], frames[4*frameBytes:]) {
+		t.Fatal("esperava quadros diferentes do início e do fim do vídeo")
+	}
+}
 
 func testAdminMediaDebug(t *testing.T, m moderator) {
 	var analyzed, notified int

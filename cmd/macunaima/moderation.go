@@ -20,6 +20,7 @@ type moderator struct {
 	bot         telegramBot
 	client      *http.Client
 	token       string
+	telegram    telegramEndpoint
 	geminiKey   string
 	geminiQuota geminiQuota
 	python      string
@@ -97,7 +98,7 @@ func (m moderator) run(ctx context.Context) {
 	params := url.Values{"timeout": {"25"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message"]`}}
 	for ctx.Err() == nil {
 		var updates []telegramUpdate
-		if err := telegramGet(ctx, &poller, m.token, "getUpdates", params, &updates); err != nil {
+		if err := m.telegram.get(ctx, &poller, m.token, "getUpdates", params, &updates); err != nil {
 			if ctx.Err() == nil {
 				log.Printf("Falha ao receber atualizações: %v", err)
 				pause(ctx, 5*time.Second)
@@ -244,7 +245,7 @@ func (m moderator) chatMember(ctx context.Context, groupID, userID int64) (teleg
 	params := chatParams(groupID)
 	params.Set("user_id", strconv.FormatInt(userID, 10))
 	var member telegramMember
-	err := telegramGet(ctx, m.client, m.token, "getChatMember", params, &member)
+	err := m.telegram.get(ctx, m.client, m.token, "getChatMember", params, &member)
 	if err == nil && member.Status == "" {
 		err = errors.New("o Telegram não confirmou a condição do membro")
 	}
@@ -258,7 +259,7 @@ func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, mess
 	params := chatParams(group.ID)
 	params.Set("message_id", strconv.FormatInt(messageID, 10))
 	var deleted bool
-	if err := telegramPost(ctx, m.client, m.token, "deleteMessage", params, &deleted); err != nil {
+	if err := m.telegram.post(ctx, m.client, m.token, "deleteMessage", params, &deleted); err != nil {
 		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
 	} else if !deleted {
 		m.record(ctx, group, messageID, "Falha ao remover mensagem", "O Telegram não confirmou a remoção.")
@@ -359,7 +360,7 @@ func (m moderator) sendMessage(ctx context.Context, params url.Values, body stri
 	var posted struct {
 		ID int64 `json:"message_id"`
 	}
-	if err := telegramPost(ctx, m.client, m.token, "sendMessage", params, &posted); err != nil {
+	if err := m.telegram.post(ctx, m.client, m.token, "sendMessage", params, &posted); err != nil {
 		return err
 	}
 	if posted.ID == 0 {
@@ -370,7 +371,7 @@ func (m moderator) sendMessage(ctx context.Context, params url.Values, body stri
 
 func (m moderator) notifyAdmins(ctx context.Context, groupID int64, body string) (delivered, total int, err error) {
 	var admins []telegramMember
-	if err := telegramGet(ctx, m.client, m.token, "getChatAdministrators", chatParams(groupID), &admins); err != nil {
+	if err := m.telegram.get(ctx, m.client, m.token, "getChatAdministrators", chatParams(groupID), &admins); err != nil {
 		return 0, 0, err
 	}
 	for _, admin := range admins {

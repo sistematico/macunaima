@@ -63,7 +63,7 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 		return false
 	}
 	var applied bool
-	if err := telegramPost(ctx, m.client, m.token, method, params, &applied); err != nil {
+	if err := m.telegram.post(ctx, m.client, m.token, method, params, &applied); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao aplicar punição", err.Error())
 	} else if !applied {
 		m.record(ctx, group, message.ID, "Falha ao aplicar punição", "O Telegram não confirmou a punição.")

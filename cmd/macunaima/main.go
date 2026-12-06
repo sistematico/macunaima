@@ -31,6 +31,10 @@ func run(ctx context.Context) error {
 	if token == "" {
 		return fmt.Errorf("defina a variável de ambiente BOT_TOKEN")
 	}
+	telegram, err := parseTelegramEndpoint(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_API_URL")))
+	if err != nil {
+		return err
+	}
 
 	client := &http.Client{
 		Timeout: 10 * time.Second,
@@ -38,7 +42,7 @@ func run(ctx context.Context) error {
 			return http.ErrUseLastResponse
 		},
 	}
-	bot, err := telegramIdentity(ctx, client, token)
+	bot, err := telegram.identity(ctx, client, token)
 	if err != nil {
 		return err
 	}
@@ -69,7 +73,7 @@ func run(ctx context.Context) error {
 		}
 		botCtx, stop := context.WithCancel(ctx)
 		service := moderator{
-			store: store, bot: bot, client: client, token: token,
+			store: store, bot: bot, client: client, token: token, telegram: telegram,
 			geminiKey:   strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
 			geminiQuota: quota,
 			python:      strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
@@ -99,25 +103,50 @@ type telegramBot struct {
 	Username string `json:"username"`
 }
 
-func telegramIdentity(ctx context.Context, client *http.Client, token string) (telegramBot, error) {
+type telegramEndpoint struct {
+	localURL url.URL
+}
+
+func parseTelegramEndpoint(raw string) (telegramEndpoint, error) {
+	if raw == "" {
+		return telegramEndpoint{}, nil
+	}
+	endpoint, err := url.Parse(raw)
+	if err != nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
+		endpoint.Hostname() == "" || endpoint.User != nil || (endpoint.Path != "" && endpoint.Path != "/") ||
+		endpoint.ForceQuery || endpoint.RawQuery != "" || strings.Contains(raw, "#") {
+		return telegramEndpoint{}, errors.New("TELEGRAM_BOT_API_URL deve indicar a origem HTTP ou HTTPS do servidor local")
+	}
+	return telegramEndpoint{localURL: *endpoint}, nil
+}
+
+func (api telegramEndpoint) isLocal() bool {
+	return api.localURL.Host != ""
+}
+
+func (api telegramEndpoint) identity(ctx context.Context, client *http.Client, token string) (telegramBot, error) {
 	var bot telegramBot
-	err := telegramGet(ctx, client, token, "getMe", nil, &bot)
+	err := api.get(ctx, client, token, "getMe", nil, &bot)
 	if err == nil && (bot.ID <= 0 || bot.Username == "") {
 		err = errors.New("a API do Telegram não confirmou a identidade do bot")
 	}
 	return bot, err
 }
 
-func telegramGet(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
-	return telegramRequest(ctx, client, token, method, http.MethodGet, params, result)
+func (api telegramEndpoint) get(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
+	return api.request(ctx, client, token, method, http.MethodGet, params, result)
 }
 
-func telegramPost(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
-	return telegramRequest(ctx, client, token, method, http.MethodPost, params, result)
+func (api telegramEndpoint) post(ctx context.Context, client *http.Client, token, method string, params url.Values, result any) error {
+	return api.request(ctx, client, token, method, http.MethodPost, params, result)
 }
 
-func telegramRequest(ctx context.Context, client *http.Client, token, method, verb string, params url.Values, result any) error {
-	endpoint := url.URL{Scheme: "https", Host: "api.telegram.org", Path: "/bot" + token + "/" + method}
+func (api telegramEndpoint) request(ctx context.Context, client *http.Client, token, method, verb string, params url.Values, result any) error {
+	endpoint := api.localURL
+	if !api.isLocal() {
+		endpoint = url.URL{Scheme: "https", Host: "api.telegram.org"}
+	}
+	endpoint.Path = "/bot" + token + "/" + method
 	var data string
 	if verb == http.MethodGet {
 		endpoint.RawQuery = params.Encode()
