@@ -40,7 +40,9 @@ type dashboardPunishmentField struct {
 	punishment
 }
 
-func (dashboardPunishmentField) MaxMinutes() int { return maxPunishmentMinutes }
+func (f dashboardPunishmentField) Quantity() int {
+	return f.Minutes / max(1, durationUnitMinutes(f.Unit))
+}
 
 type dashboard struct {
 	store     dashboardStore
@@ -66,6 +68,10 @@ type dashboardView struct {
 	Saved         bool
 	ChannelInput  string
 	SpamReady     bool
+	BanPage       bool
+	BanChanged    bool
+	Bans          []dashboardBan
+	BanSync       []dashboardBanSync
 	dashboardGroups
 }
 
@@ -118,6 +124,8 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("POST /groups", d.register)
 	mux.HandleFunc("GET /groups/{id}", d.group)
 	mux.HandleFunc("POST /groups/{id}", d.save)
+	mux.HandleFunc("GET /bans", d.bans)
+	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
 	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("dashboard/static/macunaima-640x360.jpg"))
@@ -355,15 +363,32 @@ func (d dashboard) auditFailure(ctx context.Context, group dashboardGroup, kind,
 }
 
 func readPunishment(form url.Values, name string, previous punishment) punishment {
-	if !form.Has(name+"_action") && !form.Has(name+"_minutes") {
+	if !form.Has(name+"_action") && !form.Has(name+"_minutes") && !form.Has(name+"_duration") {
 		return previous
 	}
 	action, err := strconv.Atoi(form.Get(name + "_action"))
 	if err != nil {
 		action = -1
 	}
-	minutes, _ := strconv.Atoi(form.Get(name + "_minutes"))
-	return punishment{Action: punishmentAction(action), Minutes: minutes}
+	if !form.Has(name + "_duration") {
+		minutes, _ := strconv.Atoi(form.Get(name + "_minutes"))
+		return punishment{Action: punishmentAction(action), Minutes: minutes}
+	}
+	selected := punishmentAction(action)
+	if selected == banMember && form.Get(name+"_permanent") == "on" {
+		selected = banMemberPermanently
+	}
+	if selected != muteMember && selected != banMember {
+		previous.Action = selected
+		return previous
+	}
+	unit := form.Get(name + "_unit")
+	multiplier := durationUnitMinutes(unit)
+	quantity, err := strconv.Atoi(form.Get(name + "_duration"))
+	if err != nil || unit == "" || multiplier == 0 || quantity < 1 || quantity > maxPunishmentMinutes/multiplier {
+		return punishment{Action: selected, Unit: unit}
+	}
+	return punishment{Action: selected, Minutes: quantity * multiplier, Unit: unit}
 }
 
 func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {
@@ -378,7 +403,7 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 			return "Selecione uma ação válida para " + rule.label + "."
 		}
 		if rule.value.Minutes < 1 || rule.value.Minutes > maxPunishmentMinutes {
-			return fmt.Sprintf("Informe uma duração de 1 a %d minutos para %s.", maxPunishmentMinutes, rule.label)
+			return fmt.Sprintf("Informe uma duração de 1 minuto a 365 dias para %s. Cada mês equivale a 30 dias.", rule.label)
 		}
 	}
 	if settings.SpamEnabled && !d.spamReady {
@@ -441,7 +466,7 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64, c
 	if err := d.telegram.get(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
 		return "Não foi possível verificar as permissões do bot no grupo. Tente novamente."
 	}
-	if member.Status != "creator" && (member.Status != "administrator" || !member.CanRestrictMembers) {
+	if !member.canBan() {
 		if captchaEnabled {
 			return "Dê ao bot a permissão de banir usuários para ativar o captcha de boas-vindas."
 		}

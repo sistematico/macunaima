@@ -121,7 +121,7 @@ code { font-size: .84rem; overflow-wrap: anywhere; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(240px, 1fr); align-items: start; gap: 17px; margin-top: 23px; }
 .card { min-width: 0; min-height: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 9px 24px #243b2310; }
-.groups-card, .register-card, .settings, .history, .commands { padding: clamp(17px, 2.3vw, 27px); }
+.groups-card, .register-card, .settings, .history, .commands, .bans { padding: clamp(17px, 2.3vw, 27px); }
 .commands { min-height: auto; margin-top: 23px; }
 .commands p, .commands dd { margin: 7px 0 0; color: var(--muted); font-size: .9rem; }
 .commands dl { margin: 16px 0 0; }
@@ -195,14 +195,22 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
 .setting .number { flex: 0 0 70px; }
 .punishment-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(125px, .55fr);
   gap: 12px;
   padding: 12px 0 15px;
   border-bottom: 1px solid var(--line);
 }
 .punishment-fields label { min-width: 0; font-size: .86rem; font-weight: 700; }
 .punishment-fields select, .punishment-fields input { display: block; margin-top: 5px; font-weight: 400; }
+.punishment-fields .permanent-ban input { display: inline; vertical-align: middle; margin: 0 4px 0 0; }
+.punishment-duration { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.punishment-duration small { grid-column: 1 / -1; }
+.punishment-fields:has(option:checked):not(:has(option[value="3"]:checked)) .permanent-ban,
+.punishment-fields:has(option:checked):not(:has(option:is([value="2"], [value="3"]):checked)) .punishment-duration,
+.punishment-fields:has(option[value="3"]:checked):has(.permanent-ban input:checked) .punishment-duration { display: none; }
 .punishment-fields small, .punishment-hint { display: block; margin-top: 6px; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.ban-table { overflow-x: auto; }
+.ban-table small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+.ban-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .audit-channel { padding: 15px 0; border-bottom: 1px solid var(--line); }
 .audit-channel label { display: block; margin-bottom: 6px; font-weight: 700; }
 .audit-channel small { display: block; margin-top: 6px; color: var(--muted); }
@@ -253,9 +261,6 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
   .stat { min-height: 78px; }
   .stat:last-child { grid-column: 1 / -1; min-height: 60px; }
   .workspace { grid-template-columns: minmax(0, 1fr); gap: 13px; margin-top: 15px; }
-}
-@media (max-width: 440px) {
-  .punishment-fields { grid-template-columns: minmax(0, 1fr); }
 }
 @media (forced-colors: active) {
   .toggle { appearance: auto; }

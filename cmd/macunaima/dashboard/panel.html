@@ -17,8 +17,9 @@
       <span><strong>Macunaíma</strong><small>MODERAÇÃO NO TELEGRAM</small></span>
     </a>
     <nav aria-label="Painel">
-      <a href="{{.BasePath}}/" {{if not .Group.ID}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
+      <a href="{{.BasePath}}/" {{if and (not .Group.ID) (not .BanPage)}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
       <a href="{{.BasePath}}/#grupos" {{if .Group.ID}}aria-current="location"{{end}}><span class="nav-icon people-icon" aria-hidden="true"></span>Grupos</a>
+      <a href="{{.BasePath}}/bans" {{if .BanPage}}aria-current="page"{{end}}><span class="shield-icon" aria-hidden="true"></span>Banimentos</a>
     </nav>
     <div class="sidebar-bot">
       <span class="status-dot" aria-hidden="true"></span>
@@ -211,13 +212,68 @@
       <option value="0" {{if eq .Action 0}}selected{{end}}>Apenas registrar</option>
       <option value="1" {{if eq .Action 1}}selected{{end}}>Apagar mensagem</option>
       <option value="2" {{if eq .Action 2}}selected{{end}}>Apagar e silenciar</option>
-      <option value="3" {{if eq .Action 3}}selected{{end}}>Apagar e banir temporariamente</option>
-      <option value="4" {{if eq .Action 4}}selected{{end}}>Apagar e banir permanentemente</option>
+      <option value="3" {{if or (eq .Action 3) (eq .Action 4)}}selected{{end}}>Apagar e banir</option>
     </select>
   </label>
-  <label for="{{.Name}}-minutes">Duração em minutos
-    <input id="{{.Name}}-minutes" name="{{.Name}}_minutes" type="number" min="1" max="{{.MaxMinutes}}" value="{{.Minutes}}" required aria-describedby="{{.Name}}-minutes-hint">
-    <small id="{{.Name}}-minutes-hint">Para silêncio e banimento temporário.</small>
-  </label>
+  <label class="permanent-ban"><input type="checkbox" name="{{.Name}}_permanent" {{if eq .Action 4}}checked{{end}}> Banimento permanente</label>
+  <div class="punishment-duration">
+    <label for="{{.Name}}-duration">Duração
+      <input id="{{.Name}}-duration" name="{{.Name}}_duration" inputmode="numeric" value="{{.Quantity}}" aria-describedby="{{.Name}}-duration-hint">
+    </label>
+    <label for="{{.Name}}-unit">Unidade
+      <select id="{{.Name}}-unit" name="{{.Name}}_unit">
+        <option value="minutes" {{if or (eq .Unit "") (eq .Unit "minutes")}}selected{{end}}>Minutos</option>
+        <option value="hours" {{if eq .Unit "hours"}}selected{{end}}>Horas</option>
+        <option value="days" {{if eq .Unit "days"}}selected{{end}}>Dias</option>
+        <option value="months" {{if eq .Unit "months"}}selected{{end}}>Meses</option>
+      </select>
+    </label>
+    <small id="{{.Name}}-duration-hint">Até 365 dias. Cada mês equivale a 30 dias.</small>
+  </div>
 </div>
+{{end}}
+
+{{define "bans"}}
+{{template "head" .}}
+<section class="card bans" aria-labelledby="bans-title">
+  <div class="card-heading"><div><h1 id="bans-title">Banimentos</h1>
+    <p>Um banimento local vale no grupo de origem. Um banimento global vale nos supergrupos onde o bot pode banir usuários.</p>
+  </div></div>
+  {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>
+  {{else if .BanChanged}}<p class="notice success" role="status">Alteração registrada. A sincronização com o Telegram pode levar alguns instantes.</p>{{end}}
+  {{if .Bans}}
+  <div class="ban-table">
+    <table>
+      <thead><tr><th scope="col">Usuário</th><th scope="col">Grupo de origem</th><th scope="col">Alcance</th><th scope="col">Término</th><th scope="col">Ações</th></tr></thead>
+      <tbody>
+        {{range .Bans}}
+        <tr>
+          <td><strong>{{.UserID}}</strong>{{if .Reason}}<small>{{.Reason}}</small>{{end}}</td>
+          <td><a class="group-link" href="{{$.BasePath}}/groups/{{.GroupID}}">{{.GroupTitle}}</a></td>
+          <td>{{if .Global}}Global{{else}}Local{{end}}</td>
+          <td>{{if .Until}}<time datetime="{{.Until.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Until.UTC.Format "02/01/2006 às 15:04"}} UTC</time>{{else}}Permanente{{end}}</td>
+          <td>
+            <form class="ban-actions" action="{{$.BasePath}}/bans/{{.GroupID}}/{{.UserID}}" method="post">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              {{if .Global}}<button class="button secondary" type="submit" name="action" value="local">Tornar local</button>
+              {{else}}<button class="button secondary" type="submit" name="action" value="global">Tornar global</button>{{end}}
+              <button class="button secondary" type="submit" name="action" value="revoke">Revogar</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else if not .Error}}<p>Nenhum banimento ativo.</p>{{end}}
+</section>
+{{if .BanSync}}
+<section class="card commands" aria-labelledby="ban-sync-title">
+  <h2 id="ban-sync-title">Sincronização com o Telegram</h2>
+  <ul>
+    {{range .BanSync}}<li>Grupo {{.GroupID}}, usuário {{.UserID}} · {{if .Error}}{{.Error}}{{else}}Alteração pendente{{end}}</li>{{end}}
+  </ul>
+</section>
+{{end}}
+{{template "foot" .}}
 {{end}}

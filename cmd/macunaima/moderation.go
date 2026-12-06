@@ -39,6 +39,10 @@ func (member telegramMember) isAdmin() bool {
 	return member.Status == "administrator" || member.Status == "creator"
 }
 
+func (member telegramMember) canBan() bool {
+	return member.Status == "creator" || member.Status == "administrator" && member.CanRestrictMembers
+}
+
 type telegramUser struct {
 	ID        int64  `json:"id"`
 	IsBot     bool   `json:"is_bot"`
@@ -63,6 +67,7 @@ type telegramUpdate struct {
 	Message       *telegramMessage      `json:"message"`
 	EditedMessage *telegramMessage      `json:"edited_message"`
 	ChatMember    *telegramMemberUpdate `json:"chat_member"`
+	MyChatMember  *telegramMemberUpdate `json:"my_chat_member"`
 	CallbackQuery *telegramCallback     `json:"callback_query"`
 }
 
@@ -98,10 +103,16 @@ func (m moderator) run(ctx context.Context) {
 		m.deliverAudit(ctx)
 	}()
 	defer func() { <-delivered }()
+	bansSynced := make(chan struct{})
+	go func() {
+		defer close(bansSynced)
+		m.syncBans(ctx)
+	}()
+	defer func() { <-bansSynced }()
 
 	poller := *m.client
 	poller.Timeout = 35 * time.Second
-	params := url.Values{"timeout": {"10"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message","chat_member","callback_query"]`}}
+	params := url.Values{"timeout": {"10"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message","chat_member","my_chat_member","callback_query"]`}}
 	var nextCaptchaSweep time.Time
 	sweepIfDue := func() {
 		if time.Now().After(nextCaptchaSweep) && ctx.Err() == nil {
@@ -135,7 +146,27 @@ func (m moderator) run(ctx context.Context) {
 
 func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool {
 	switch {
+	case update.MyChatMember != nil:
+		change := update.MyChatMember
+		if change.Chat.Type == "group" || change.Chat.Type == "supergroup" {
+			eligible := change.Chat.Type == "supergroup" && change.New.canBan()
+			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return m.store.trackBanGroup(dbCtx, change.Chat.ID, eligible) == nil
+		}
 	case update.ChatMember != nil:
+		change := update.ChatMember
+		if (change.Old.isAdmin() || change.Old.Status == "kicked") && !change.New.isAdmin() &&
+			change.New.Status != "kicked" && change.New.User.ID > 0 {
+			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := m.store.db.Exec(dbCtx, `
+				UPDATE macunaima_ban_sync SET desired_until = -2, retry_at = '-infinity'
+				WHERE group_id = $1 AND user_id = $2`, change.Chat.ID, change.New.User.ID)
+			cancel()
+			if err != nil {
+				return false
+			}
+		}
 		return m.startCaptcha(ctx, update.ID, *update.ChatMember)
 	case update.CallbackQuery != nil:
 		m.answerCaptcha(ctx, *update.CallbackQuery)
@@ -168,6 +199,9 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	group, err := m.store.settings(lookup, message.Chat.ID)
 	cancel()
 	if errors.Is(err, pgx.ErrNoRows) {
+		if message.Chat.Type == "supergroup" {
+			m.discoverBanGroup(ctx, message.Chat.ID)
+		}
 		return true
 	}
 	if err != nil {

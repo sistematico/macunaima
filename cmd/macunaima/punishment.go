@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type punishmentAction int
@@ -22,6 +24,22 @@ const (
 type punishment struct {
 	Action  punishmentAction
 	Minutes int
+	Unit    string
+}
+
+func durationUnitMinutes(unit string) int {
+	switch unit {
+	case "", "minutes":
+		return 1
+	case "hours":
+		return 60
+	case "days":
+		return 24 * 60
+	case "months":
+		return 30 * 24 * 60
+	default:
+		return 0
+	}
 }
 
 func (p punishment) strongerThan(other punishment) bool {
@@ -33,6 +51,9 @@ func (p punishment) timed() bool {
 }
 
 func (m moderator) punishMember(ctx context.Context, group dashboardGroup, message *telegramMessage, member telegramMember, p punishment, violation string) bool {
+	if member.isAdmin() {
+		return false
+	}
 	if message.Chat.Type != "supergroup" {
 		m.record(ctx, group, message.ID, "Punição não aplicada", "Silenciar ou banir exige um supergrupo do Telegram.")
 		return false
@@ -41,34 +62,50 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 		m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
 		return p.Action == banMemberPermanently
 	}
-	params := chatParams(group.ID)
-	params.Set("user_id", strconv.FormatInt(message.From.ID, 10))
-	method, action, success := "banChatMember", "Banir", "Autor banido"
+	action := "Banir"
 	if p.Action == muteMember {
-		method, action, success = "restrictChatMember", "Silenciar", "Autor silenciado"
-		params.Set("permissions", `{"can_send_messages":false,"can_send_audios":false,"can_send_documents":false,"can_send_photos":false,"can_send_videos":false,"can_send_video_notes":false,"can_send_voice_notes":false,"can_send_polls":false,"can_send_other_messages":false,"can_add_web_page_previews":false}`)
-		params.Set("use_independent_chat_permissions", "true")
+		action = "Silenciar"
 	}
 	detail := violation + " · banimento permanente"
+	var until int64
 	if p.timed() {
-		until := time.Now().Add(time.Duration(p.Minutes) * time.Minute).Unix()
+		until = time.Now().Add(time.Duration(p.Minutes) * time.Minute).Unix()
 		if p.Action == muteMember && member.Status == "restricted" && (member.UntilDate == 0 || member.UntilDate >= until) {
 			m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
 			return false
 		}
-		params.Set("until_date", strconv.FormatInt(until, 10))
 		detail = fmt.Sprintf("%s · %d min · até %s", violation, p.Minutes, time.Unix(until, 0).UTC().Format(time.RFC3339))
 	}
 	if !m.record(ctx, group, message.ID, "Tentativa de aplicar punição", action+" · "+detail) || ctx.Err() != nil {
 		return false
 	}
+	if p.Action != muteMember {
+		userID := message.From.ID
+		err := m.withBanUser(ctx, userID, func(conn *pgxpool.Conn) error {
+			if err := saveLocalBan(ctx, conn, group.ID, userID, until, violation); err != nil {
+				return err
+			}
+			return m.syncBan(ctx, conn, group.ID, userID, &member)
+		})
+		if err != nil {
+			m.record(ctx, group, message.ID, "Falha ao aplicar punição", "Banimento não confirmado. Consulte os banimentos no painel.")
+			return false
+		}
+		m.record(ctx, group, message.ID, "Autor banido", detail)
+		return true
+	}
+	params := chatParams(group.ID)
+	params.Set("user_id", strconv.FormatInt(message.From.ID, 10))
+	params.Set("until_date", strconv.FormatInt(until, 10))
+	params.Set("permissions", `{"can_send_messages":false,"can_send_audios":false,"can_send_documents":false,"can_send_photos":false,"can_send_videos":false,"can_send_video_notes":false,"can_send_voice_notes":false,"can_send_polls":false,"can_send_other_messages":false,"can_add_web_page_previews":false}`)
+	params.Set("use_independent_chat_permissions", "true")
 	var applied bool
-	if err := m.telegram.post(ctx, m.client, m.token, method, params, &applied); err != nil {
+	if err := m.telegram.post(ctx, m.client, m.token, "restrictChatMember", params, &applied); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao aplicar punição", err.Error())
 	} else if !applied {
 		m.record(ctx, group, message.ID, "Falha ao aplicar punição", "O Telegram não confirmou a punição.")
 	} else {
-		m.record(ctx, group, message.ID, success, detail)
+		m.record(ctx, group, message.ID, "Autor silenciado", detail)
 		return true
 	}
 	return false

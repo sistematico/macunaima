@@ -61,3 +61,65 @@ CREATE TABLE IF NOT EXISTS macunaima_welcome_captchas (
     retry_at timestamptz NOT NULL DEFAULT '-infinity',
     PRIMARY KEY (group_id, user_id)
 );
+
+ALTER TABLE macunaima_groups
+    ADD COLUMN IF NOT EXISTS spam_duration_unit text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS nudity_duration_unit text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS macunaima_ban_groups (
+    group_id bigint PRIMARY KEY,
+    eligible boolean NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS macunaima_bans (
+    group_id bigint NOT NULL REFERENCES macunaima_groups (id),
+    user_id bigint NOT NULL,
+    reason text NOT NULL,
+    until_date bigint NOT NULL,
+    is_global boolean NOT NULL DEFAULT false,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS macunaima_bans_user ON macunaima_bans (user_id);
+
+CREATE TABLE IF NOT EXISTS macunaima_ban_sync (
+    group_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    desired_until bigint NOT NULL DEFAULT -1,
+    applied_until bigint NOT NULL DEFAULT -1,
+    previous_until bigint NOT NULL DEFAULT -1,
+    pending_until bigint,
+    retry_at timestamptz NOT NULL DEFAULT '-infinity',
+    error text NOT NULL DEFAULT '',
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE OR REPLACE VIEW macunaima_ban_targets AS
+    SELECT id AS group_id FROM macunaima_groups g WHERE NOT EXISTS (
+        SELECT 1 FROM macunaima_ban_groups k WHERE k.group_id = g.id
+    )
+    UNION ALL
+    SELECT group_id FROM macunaima_ban_groups WHERE eligible;
+
+CREATE OR REPLACE VIEW macunaima_ban_desired AS
+    SELECT group_id, user_id,
+           COALESCE(NULLIF(max(CASE WHEN until_date = 0 THEN 9223372036854775807 ELSE until_date END),
+                           9223372036854775807), 0) AS until_date
+    FROM (
+        SELECT t.group_id, b.user_id, b.until_date
+        FROM macunaima_bans b CROSS JOIN macunaima_ban_targets t WHERE b.is_global
+        UNION ALL
+        SELECT b.group_id, b.user_id, b.until_date FROM macunaima_bans b
+        WHERE NOT b.is_global
+    ) rules
+    WHERE until_date = 0 OR until_date > extract(epoch FROM now())
+    GROUP BY group_id, user_id;
+
+CREATE OR REPLACE VIEW macunaima_ban_pending AS
+    SELECT COALESCE(d.group_id, s.group_id) AS group_id, COALESCE(d.user_id, s.user_id) AS user_id,
+           s.retry_at, COALESCE(g.eligible, true) AS eligible,
+           CASE WHEN g.eligible = false THEN 'O bot precisa de permissão para banir neste grupo'
+                ELSE COALESCE(s.error, '') END AS error
+    FROM macunaima_ban_desired d FULL JOIN macunaima_ban_sync s USING (group_id, user_id)
+    LEFT JOIN macunaima_ban_groups g ON g.group_id = COALESCE(d.group_id, s.group_id)
+    WHERE COALESCE(d.until_date, -1) <> COALESCE(s.desired_until, -1) OR s.pending_until IS NOT NULL;
