@@ -51,21 +51,13 @@ jobs:
         shell: bash
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USER: ${{ secrets.SSH_USER }}
           SSHPASS: ${{ secrets.SSH_PASS }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
           PROJECT_PATH: ${{ secrets.PROJECT_PATH }}
           SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
         run: |
           : "${SSH_HOST:?Configure o secret SSH_HOST}"
-          : "${SSH_USER:?Configure o secret SSH_USER}"
           : "${SSHPASS:?Configure o secret SSH_PASS}"
-          : "${SSH_PORT:?Configure o secret SSH_PORT}"
           : "${SSH_KNOWN_HOSTS:?Configure a variável SSH_KNOWN_HOSTS}"
-          if [[ $SSH_USER != deploy || $SSH_PORT != 2200 ]]; then
-            echo 'Configure SSH_USER=deploy e SSH_PORT=2200 para a VPS ate.' >&2
-            exit 1
-          fi
           if [[ $PROJECT_PATH != /* ]]; then
             echo 'PROJECT_PATH deve ser um caminho absoluto.' >&2
             exit 1
@@ -82,7 +74,7 @@ jobs:
           shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
           remote_command="bash -c $(shell_quote "$deploy_script") -- $(shell_quote "$PROJECT_PATH") '$checksum'"
 
-          sshpass -e ssh -F /dev/null -T -p "$SSH_PORT" -l "$SSH_USER" \
+          sshpass -e ssh -F /dev/null -T -p 2200 -l deploy \
             -o PreferredAuthentications=password,keyboard-interactive \
             -o NumberOfPasswordPrompts=1 -o ConnectTimeout=10 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \

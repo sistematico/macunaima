@@ -12,6 +12,11 @@ for attempt in 1 2 3 4 5 6; do
       printf 'Painel público disponível em %s (HTTP %s).\n' "$url" "$status"
       exit 0
     fi
+    if [[ $status == 3[0-9][0-9] ]] &&
+      grep -iqxF "Location: $url" < <(tr -d '\r' < "$headers"); then
+      printf 'A URL %s redireciona para ela mesma (HTTP %s). Confira o modo SSL/TLS e as regras de redirecionamento no Cloudflare.\n' "$url" "$status" >&2
+      exit 1
+    fi
   else
     status=000
   fi

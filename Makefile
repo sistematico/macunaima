@@ -7,6 +7,9 @@ VPS_INVENTORY ?= deploy/inventory.example.yml
 VPS_GOARCH ?= amd64
 ANSIBLE_ARGS ?=
 VPS_BINARY := $(CURDIR)/dist/macunaima
+# Ansible imports the deprecated DSA implementation even when SSH uses another key type.
+ANSIBLE_WARNING_FILTER := ignore:DSA is deprecated and support will be removed in a future release.:Warning:ansible._internal._ssh._ssh_agent
+RUN_ANSIBLE = PYTHONWARNINGS="$${PYTHONWARNINGS:+$$PYTHONWARNINGS,}$(ANSIBLE_WARNING_FILTER)" $(ANSIBLE_PLAYBOOK)
 
 .PHONY: help local-up local-status local-logs local-down test vps-build vps-provision vps-deploy vps-check
 
@@ -42,10 +45,10 @@ vps-build:
 	CGO_ENABLED=0 GOOS=linux GOARCH="$(VPS_GOARCH)" $(GO) build -trimpath -o "$(VPS_BINARY)" .
 
 vps-provision:
-	$(ANSIBLE_PLAYBOOK) -i "$(VPS_INVENTORY)" deploy/vps.yml $(ANSIBLE_ARGS)
+	@$(RUN_ANSIBLE) -i "$(VPS_INVENTORY)" deploy/vps.yml $(ANSIBLE_ARGS)
 
 vps-deploy: vps-build
-	$(ANSIBLE_PLAYBOOK) -i "$(VPS_INVENTORY)" deploy/vps.yml $(ANSIBLE_ARGS) -e 'macunaima_binary="$(VPS_BINARY)"'
+	@$(RUN_ANSIBLE) -i "$(VPS_INVENTORY)" deploy/vps.yml $(ANSIBLE_ARGS) -e 'macunaima_binary="$(VPS_BINARY)"'
 	bash deploy/check-public.sh
 
 vps-check:

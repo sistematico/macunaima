@@ -103,10 +103,10 @@ Em **Settings → Secrets and variables → Actions → Secrets**, use os seguin
 | Secret | Valor |
 | --- | --- |
 | `SSH_HOST` | IP público da VPS `ate`, `104.129.28.120` |
-| `SSH_USER` | `deploy` |
 | `SSH_PASS` | Senha do usuário SSH |
-| `SSH_PORT` | `2200` |
 | `PROJECT_PATH` | Diretório de instalação na VPS, `/opt/bots/macunaima` |
+
+O workflow conecta à VPS como `deploy` pela porta `2200`.
 
 Na aba **Variables**, cadastre `SSH_KNOWN_HOSTS` com a chave pública do servidor. Obtenha a linha pela console da VPS ou por uma sessão SSH já verificada. O alias `macunaima-vps` corresponde ao usado no workflow e é o mesmo em qualquer porta.
 
@@ -121,6 +121,8 @@ O usuário `deploy` precisa conseguir autenticar por senha para a publicação p
 ### Verificar o deploy
 
 Use `make vps-check` para conferir o HTTPS, ou acompanhe a publicação automática na aba **Actions**. Na VPS, consulte o estado e os logs de inicialização do bot.
+
+Se o Cloudflare redirecionar a URL HTTPS para ela mesma, confira se `bots.paxa.dev` usa **Full (strict)** para a conexão com o Caddy. Se a zona tiver outros hosts com requisitos diferentes, aplique o modo **Strict** por uma Configuration Rule limitada a `bots.paxa.dev`. [Diagnóstico de redirecionamentos no Cloudflare](https://developers.cloudflare.com/ssl/troubleshooting/too-many-redirects/)
 
 ```bash
 systemctl status macunaima.service
