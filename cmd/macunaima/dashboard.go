@@ -23,12 +23,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-//go:embed dashboard/*.html dashboard/static/* assets/macunaima-640x360.jpg
+//go:embed dashboard/*.html dashboard/static/*
 var dashboardFiles embed.FS
 
-var dashboardTemplates = template.Must(template.New("").Funcs(template.FuncMap{"auditTitle": auditTitle}).
-	ParseFS(dashboardFiles, "dashboard/*.html"))
+var dashboardTemplates = template.Must(template.New("").Funcs(template.FuncMap{
+	"auditTitle": auditTitle,
+	"punishmentField": func(name, label string, value punishment) dashboardPunishmentField {
+		return dashboardPunishmentField{Name: name, Label: label, punishment: value}
+	},
+}).ParseFS(dashboardFiles, "dashboard/*.html"))
 var dashboardPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)*$`)
+
+type dashboardPunishmentField struct {
+	Name  string
+	Label string
+	punishment
+}
+
+func (dashboardPunishmentField) MaxMinutes() int { return maxPunishmentMinutes }
 
 type dashboard struct {
 	store     dashboardStore
@@ -107,7 +119,7 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("POST /groups/{id}", d.save)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
-	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("assets/macunaima-640x360.jpg"))
+	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("dashboard/static/macunaima-640x360.jpg"))
 
 	expectedUser, expectedPassword := sha256.Sum256([]byte(username)), sha256.Sum256([]byte(password))
 	var authenticated http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -300,7 +312,13 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 	case settings == nil:
 	default:
 		view.ChannelInput = strings.TrimSpace(r.PostForm.Get("log_channel_id"))
+		settings.SpamPunishment = readPunishment(r.PostForm, "spam", group.SpamPunishment)
+		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
 		view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
+		if view.Error == "" && (settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
+			settings.NudityEnabled && settings.NudityPunishment.Action > deleteMessage) {
+			view.Error = d.validateMemberPunishments(r.Context(), group.ID)
+		}
 		view.Group.groupSettings = *settings
 		switch {
 		case view.Error != "":
@@ -334,9 +352,32 @@ func (d dashboard) auditFailure(ctx context.Context, group dashboardGroup, kind,
 	audit.record(ctx, group, 0, kind, detail)
 }
 
+func readPunishment(form url.Values, name string, previous punishment) punishment {
+	if !form.Has(name+"_action") && !form.Has(name+"_minutes") {
+		return previous
+	}
+	action, err := strconv.Atoi(form.Get(name + "_action"))
+	if err != nil {
+		action = -1
+	}
+	minutes, _ := strconv.Atoi(form.Get(name + "_minutes"))
+	return punishment{Action: punishmentAction(action), Minutes: minutes}
+}
+
 func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {
 	if settings.WarningLimit < 1 || settings.WarningLimit > 10 {
 		return "O limite de avisos deve ficar entre 1 e 10."
+	}
+	for _, rule := range []struct {
+		label string
+		value punishment
+	}{{"spam", settings.SpamPunishment}, {"nudez", settings.NudityPunishment}} {
+		if rule.value.Action < publishDetection || rule.value.Action > banMemberPermanently {
+			return "Selecione uma ação válida para " + rule.label + "."
+		}
+		if rule.value.Minutes < 1 || rule.value.Minutes > maxPunishmentMinutes {
+			return fmt.Sprintf("Informe uma duração de 1 a %d minutos para %s.", maxPunishmentMinutes, rule.label)
+		}
 	}
 	if settings.SpamEnabled && !d.spamReady {
 		return "Configure GEMINI_API_KEY no serviço do bot para habilitar o anti-spam."
@@ -372,6 +413,31 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 	}
 	if member.Status != "creator" && (member.Status != "administrator" || !member.CanPostMessages) {
 		return "Dê ao bot a permissão de publicar mensagens no canal."
+	}
+	return ""
+}
+
+func (d dashboard) validateMemberPunishments(parent context.Context, id int64) string {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	params := chatParams(id)
+	var chat struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	}
+	if err := telegramGet(ctx, d.client, d.token, "getChat", params, &chat); err != nil || chat.ID != id {
+		return "Não foi possível verificar o grupo no Telegram. Tente novamente."
+	}
+	if chat.Type != "supergroup" {
+		return "Silenciar ou banir exige um supergrupo do Telegram."
+	}
+	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
+	var member telegramMember
+	if err := telegramGet(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
+		return "Não foi possível verificar as permissões do bot no grupo. Tente novamente."
+	}
+	if member.Status != "creator" && (member.Status != "administrator" || !member.CanRestrictMembers) {
+		return "Dê ao bot a permissão de banir usuários para usar silêncio ou banimento."
 	}
 	return ""
 }

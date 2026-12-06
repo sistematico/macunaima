@@ -4,6 +4,9 @@
   become: true
   vars:
     macunaima_bootstrap_token: "{{ lookup('ansible.builtin.env', 'MACUNAIMA_BOT_TOKEN') }}"
+    macunaima_config_dir: /etc/macunaima
+    macunaima_bot_env_path: "{{ macunaima_config_dir }}/macunaima.env"
+    macunaima_legacy_env_path: "{{ macunaima_config_dir }}.env"
   pre_tasks:
     - name: Confirmar que o inventário aponta para a VPS ate
       ansible.builtin.assert:
@@ -18,14 +21,21 @@
 
     - name: Verificar se o ambiente do bot já existe
       ansible.builtin.stat:
-        path: /etc/macunaima.env
+        path: "{{ macunaima_bot_env_path }}"
+        get_checksum: false
       register: macunaima_bot_env
+
+    - name: Verificar se existe um ambiente do bot no caminho anterior
+      ansible.builtin.stat:
+        path: "{{ macunaima_legacy_env_path }}"
+        get_checksum: false
+      register: macunaima_legacy_env
 
     - name: Exigir o token para a primeira instalação
       ansible.builtin.assert:
         that: macunaima_bootstrap_token is match('^[0-9]+:[A-Za-z0-9_-]+$')
-        fail_msg: Defina MACUNAIMA_BOT_TOKEN no ambiente do Ansible para criar /etc/macunaima.env.
-      when: not macunaima_bot_env.stat.exists
+        fail_msg: "Defina MACUNAIMA_BOT_TOKEN no ambiente do Ansible para criar {{ macunaima_bot_env_path }}."
+      when: not macunaima_bot_env.stat.exists and not macunaima_legacy_env.stat.exists
 
   tasks:
     - name: Instalar as dependências do painel
@@ -64,16 +74,36 @@
         owner: deploy
         mode: "0755"
 
-    - name: Criar o ambiente inicial do bot
+    - name: Criar diretório privado de configuração
+      ansible.builtin.file:
+        path: "{{ macunaima_config_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Migrar o ambiente atual do bot
       ansible.builtin.copy:
-        content: "BOT_TOKEN={{ macunaima_bootstrap_token }}\n"
-        dest: /etc/macunaima.env
+        src: "{{ macunaima_legacy_env_path }}"
+        dest: "{{ macunaima_bot_env_path }}"
+        remote_src: true
         owner: root
         group: root
         mode: "0600"
         force: false
       no_log: true
-      when: not macunaima_bot_env.stat.exists
+      when: not macunaima_bot_env.stat.exists and macunaima_legacy_env.stat.exists
+
+    - name: Criar o ambiente inicial do bot
+      ansible.builtin.copy:
+        content: "BOT_TOKEN={{ macunaima_bootstrap_token }}\n"
+        dest: "{{ macunaima_bot_env_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+        force: false
+      no_log: true
+      when: not macunaima_bot_env.stat.exists and not macunaima_legacy_env.stat.exists
 
     - name: Instalar a unit do bot na primeira instalação
       ansible.builtin.template:
@@ -84,6 +114,20 @@
         mode: "0644"
       when: macunaima_bot_unit.stdout == 'not-found'
 
+    - name: Localizar a unit instalada do bot
+      ansible.builtin.command: systemctl show macunaima.service --property=FragmentPath --value
+      register: macunaima_bot_fragment
+      changed_when: false
+      check_mode: false
+      when: macunaima_bot_unit.stdout == 'loaded'
+
+    - name: Atualizar o caminho do ambiente na unit instalada
+      ansible.builtin.replace:
+        path: "{{ macunaima_bot_fragment.stdout }}"
+        regexp: '^([ \t]*EnvironmentFile[ \t]*=[ \t]*-?){{ macunaima_legacy_env_path | regex_escape }}[ \t]*$'
+        replace: '\g<1>{{ macunaima_bot_env_path }}'
+      when: macunaima_bot_unit.stdout == 'loaded'
+
     - name: Permitir que deploy reinicie o serviço do bot
       ansible.builtin.copy:
         content: |
@@ -93,14 +137,6 @@
         group: root
         mode: "0440"
         validate: /usr/sbin/visudo -cf %s
-
-    - name: Criar diretório privado de configuração
-      ansible.builtin.file:
-        path: /etc/macunaima
-        state: directory
-        owner: root
-        group: root
-        mode: "0700"
 
     - name: Verificar se a configuração do banco já existe
       ansible.builtin.stat:
@@ -182,6 +218,37 @@
         name: macunaima.service
         enabled: true
         daemon_reload: true
+
+    - name: Confirmar o caminho do ambiente carregado pelo systemd
+      ansible.builtin.command: systemctl show macunaima.service --property=EnvironmentFiles --value
+      register: macunaima_loaded_env
+      changed_when: false
+      when: macunaima_legacy_env.stat.exists and not ansible_check_mode
+
+    - name: Limpar a cópia anterior após a migração
+      when:
+        - macunaima_legacy_env.stat.exists and not ansible_check_mode
+        - macunaima_loaded_env.stdout is search((macunaima_bot_env_path | regex_escape) ~ ' [(]')
+        - macunaima_loaded_env.stdout is not search((macunaima_legacy_env_path | regex_escape) ~ ' [(]')
+      block:
+        - name: Comparar os arquivos de ambiente do bot
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            checksum_algorithm: sha256
+          loop:
+            - "{{ macunaima_legacy_env_path }}"
+            - "{{ macunaima_bot_env_path }}"
+          register: macunaima_env_copies
+          no_log: true
+
+        - name: Remover o arquivo anterior quando os conteúdos forem iguais
+          ansible.builtin.file:
+            path: "{{ macunaima_legacy_env_path }}"
+            state: absent
+          when:
+            - macunaima_env_copies.results[0].stat.checksum is defined
+            - macunaima_env_copies.results[1].stat.checksum is defined
+            - macunaima_env_copies.results[0].stat.checksum == macunaima_env_copies.results[1].stat.checksum
 
     - name: Adicionar a rota pública ao Caddy
       ansible.builtin.blockinfile:

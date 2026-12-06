@@ -42,7 +42,7 @@ test:
 
 vps-build:
 	mkdir -p dist
-	CGO_ENABLED=0 GOOS=linux GOARCH="$(VPS_GOARCH)" $(GO) build -trimpath -o "$(VPS_BINARY)" .
+	CGO_ENABLED=0 GOOS=linux GOARCH="$(VPS_GOARCH)" $(GO) build -trimpath -o "$(VPS_BINARY)" ./cmd/macunaima
 
 vps-provision:
 	@$(RUN_ANSIBLE) -i "$(VPS_INVENTORY)" deploy/vps.yml $(ANSIBLE_ARGS)

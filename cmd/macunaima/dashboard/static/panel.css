@@ -16,8 +16,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 a { color: inherit; }
-button, input { font: inherit; }
-a:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid #aa7729; outline-offset: 3px; }
+button, input, select { font: inherit; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid #aa7729; outline-offset: 3px; }
 h1, h2, p { margin: 0; }
 h1, h2, .brand strong { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
 h2 { font-size: 1.65rem; line-height: 1.1; letter-spacing: -.025em; }
@@ -126,7 +126,7 @@ code { font-size: .84rem; overflow-wrap: anywhere; }
 .card-heading p, .register-card > p, .history > p { margin-top: 7px; color: var(--muted); font-size: .9rem; }
 .search { display: flex; gap: 8px; margin: 19px 0 13px; }
 .search-field { position: relative; flex: 1; min-width: 0; }
-input:not([type="checkbox"]) {
+input:not([type="checkbox"]), select {
   width: 100%;
   min-width: 0;
   height: 42px;
@@ -189,6 +189,16 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 13px; padding: 15px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .setting small { display: block; margin-top: 3px; color: var(--muted); }
 .setting .number { flex: 0 0 70px; }
+.punishment-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(125px, .55fr);
+  gap: 12px;
+  padding: 12px 0 15px;
+  border-bottom: 1px solid var(--line);
+}
+.punishment-fields label { min-width: 0; font-size: .86rem; font-weight: 700; }
+.punishment-fields select, .punishment-fields input { display: block; margin-top: 5px; font-weight: 400; }
+.punishment-fields small, .punishment-hint { display: block; margin-top: 6px; color: var(--muted); font-size: .8rem; font-weight: 400; }
 .audit-channel { padding: 15px 0; border-bottom: 1px solid var(--line); }
 .audit-channel label { display: block; margin-bottom: 6px; font-weight: 700; }
 .audit-channel small { display: block; margin-top: 6px; color: var(--muted); }
@@ -239,6 +249,9 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
   .stat { min-height: 78px; }
   .stat:last-child { grid-column: 1 / -1; min-height: 60px; }
   .workspace { grid-template-columns: minmax(0, 1fr); gap: 13px; margin-top: 15px; }
+}
+@media (max-width: 440px) {
+  .punishment-fields { grid-template-columns: minmax(0, 1fr); }
 }
 @media (forced-colors: active) {
   .toggle { appearance: auto; }

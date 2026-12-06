@@ -24,8 +24,10 @@ type moderator struct {
 }
 
 type telegramMember struct {
-	Status          string `json:"status"`
-	CanPostMessages bool   `json:"can_post_messages"`
+	Status             string `json:"status"`
+	CanPostMessages    bool   `json:"can_post_messages"`
+	CanRestrictMembers bool   `json:"can_restrict_members"`
+	UntilDate          int64  `json:"until_date"`
 }
 
 type telegramFile struct {
@@ -162,14 +164,19 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		return true
 	}
 
-	var violations []string
+	var removals []string
+	var strongest punishment
+	var punishmentReason string
 	if checkSpam {
 		spam, err := m.detectSpam(ctx, input, group.InspectLinks, hasLink)
 		switch {
 		case err != nil:
 			m.record(ctx, group, message.ID, "Falha na análise de spam", err.Error())
 		case spam:
-			violations = append(violations, "spam")
+			if group.SpamPunishment.Action >= deleteMessage {
+				removals = append(removals, "spam")
+				strongest, punishmentReason = group.SpamPunishment, "spam"
+			}
 			m.record(ctx, group, message.ID, "Spam detectado", "")
 		default:
 			m.record(ctx, group, message.ID, "Análise de spam concluída", "Nenhum spam detectado.")
@@ -181,31 +188,40 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		case err != nil:
 			m.record(ctx, group, message.ID, "Falha na análise de nudez", err.Error())
 		case nude:
-			violations = append(violations, "nudez")
+			if group.NudityPunishment.Action >= deleteMessage {
+				removals = append(removals, "nudez")
+				if group.NudityPunishment.strongerThan(strongest) {
+					strongest, punishmentReason = group.NudityPunishment, "nudez"
+				}
+			}
 			m.record(ctx, group, message.ID, "Nudez detectada", mediaType)
 		default:
 			m.record(ctx, group, message.ID, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
 		}
 	}
-	if len(violations) == 0 || ctx.Err() != nil {
-		return true
-	}
-	detail := strings.Join(violations, " e ")
-	if !m.record(ctx, group, message.ID, "Tentativa de remoção", detail) {
-		return true
-	}
-	params.Del("user_id")
-	params.Set("message_id", strconv.FormatInt(message.ID, 10))
-	var deleted bool
-	err = telegramPost(ctx, m.client, m.token, "deleteMessage", params, &deleted)
-	if err != nil {
-		m.record(ctx, group, message.ID, "Falha ao remover mensagem", err.Error())
-	} else if !deleted {
-		m.record(ctx, group, message.ID, "Falha ao remover mensagem", "O Telegram não confirmou a remoção.")
-	} else {
-		m.record(ctx, group, message.ID, "Mensagem removida", detail)
+	if len(removals) > 0 && ctx.Err() == nil {
+		m.removeMessage(ctx, group, message.ID, strings.Join(removals, " e "))
+		if strongest.Action > deleteMessage && ctx.Err() == nil {
+			m.punishMember(ctx, group, message, member, strongest, punishmentReason)
+		}
 	}
 	return true
+}
+
+func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, messageID int64, detail string) {
+	if !m.record(ctx, group, messageID, "Tentativa de remoção", detail) {
+		return
+	}
+	params := chatParams(group.ID)
+	params.Set("message_id", strconv.FormatInt(messageID, 10))
+	var deleted bool
+	if err := telegramPost(ctx, m.client, m.token, "deleteMessage", params, &deleted); err != nil {
+		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
+	} else if !deleted {
+		m.record(ctx, group, messageID, "Falha ao remover mensagem", "O Telegram não confirmou a remoção.")
+	} else {
+		m.record(ctx, group, messageID, "Mensagem removida", detail)
+	}
 }
 
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {

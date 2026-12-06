@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,6 +53,10 @@ func TestDashboardGroupIsolation(t *testing.T) {
 
 	const basePath = "/macunaima"
 	var auditAttempts atomic.Int32
+	var canRestrict bool
+	var removedMessage string
+	var memberAction string
+	var memberForm url.Values
 	panel := dashboard{
 		store: dashboardStore{db: testDB}, bot: telegramBot{ID: 123, Username: "MacunaimaBot"},
 		csrf: "teste-csrf", basePath: basePath, spamReady: true,
@@ -67,9 +72,17 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
 					`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"spam\": true}"}]}}]}`))}, nil
 			case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
-				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-101" || r.Form.Get("message_id") != "42" {
+				if err := r.ParseForm(); err != nil || r.PostForm.Get("chat_id") != "-101" {
 					t.Fatalf("remoção inesperada: %v", r.Form)
 				}
+				removedMessage = r.PostForm.Get("message_id")
+				result = "true"
+			case strings.HasSuffix(r.URL.Path, "/restrictChatMember"), strings.HasSuffix(r.URL.Path, "/banChatMember"):
+				if err := r.ParseForm(); err != nil || r.PostForm.Get("chat_id") != "-101" || r.PostForm.Get("user_id") != "456" {
+					t.Fatalf("punição inesperada: %v", r.Form)
+				}
+				memberAction = r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+				memberForm = r.PostForm
 				result = "true"
 			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-303" ||
@@ -100,6 +113,8 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				result = `{"status":"administrator"}`
 			case r.URL.Query().Get("user_id") == "789":
 				return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+			case id == "-101" && r.URL.Query().Get("user_id") == "123" && canRestrict:
+				result = `{"status":"administrator","can_restrict_members":true}`
 			case r.URL.Query().Get("user_id") != "123":
 				t.Error("consulta inesperada a getChatMember")
 			}
@@ -185,6 +200,9 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.moderate(ctx, &message)
+	if removedMessage != "42" || memberAction != "" {
+		t.Fatalf("a ação padrão deve somente apagar a mensagem: %s %s", removedMessage, memberAction)
+	}
 	message.ID, message.From.ID = 43, 1234
 	service.moderate(ctx, &message)
 	message.ID, message.From.ID = 44, 789
@@ -240,6 +258,74 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitDelivery(true)
+	stop()
+	<-done
+
+	update.Set("nudity_action", "0")
+	update.Set("nudity_minutes", "120")
+	update.Set("spam_action", "2")
+	update.Set("spam_minutes", "0")
+	if response := do("POST", "/groups/-101", update, true); response.Code != 422 || !strings.Contains(response.Body.String(), "Informe uma duração") {
+		t.Fatalf("duração inválida: HTTP %d, %s", response.Code, response.Body)
+	}
+	update.Set("spam_minutes", "15")
+	if response := do("POST", "/groups/-101", update, true); response.Code != 422 || !strings.Contains(response.Body.String(), "permissão de banir") {
+		t.Fatalf("punição sem permissão de banir: HTTP %d, %s", response.Code, response.Body)
+	}
+	canRestrict = true
+	for i, rule := range []struct {
+		action punishmentAction
+		method string
+		timed  bool
+		event  string
+	}{
+		{muteMember, "restrictChatMember", true, "Autor silenciado"},
+		{banMember, "banChatMember", true, "Autor banido"},
+		{banMemberPermanently, "banChatMember", false, "Autor banido"},
+		{publishDetection, "", false, "Spam detectado"},
+	} {
+		update.Set("spam_action", strconv.Itoa(int(rule.action)))
+		response := do("POST", "/groups/-101", update, true)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), "Preferências salvas.") {
+			t.Fatalf("salvar punição %d: HTTP %d, %s", rule.action, response.Code, response.Body)
+		}
+		group, err := panel.store.settings(ctx, -101)
+		if err != nil || group.SpamPunishment != (punishment{Action: rule.action, Minutes: 15}) ||
+			group.NudityPunishment != (punishment{Action: publishDetection, Minutes: 120}) {
+			t.Fatalf("punições salvas: %+v, %v", group, err)
+		}
+		message.ID, message.From.ID = int64(50+i), 456
+		removedMessage, memberAction, memberForm = "", "", nil
+		now := time.Now()
+		service.moderate(ctx, &message)
+		if memberAction != rule.method || removedMessage != "" && rule.action == publishDetection ||
+			rule.action != publishDetection && removedMessage != strconv.FormatInt(message.ID, 10) {
+			t.Fatalf("punição %d: chamada para %q, mensagem removida %q", rule.action, memberAction, removedMessage)
+		}
+		if rule.timed {
+			until, err := strconv.ParseInt(memberForm.Get("until_date"), 10, 64)
+			if err != nil || until < now.Add(15*time.Minute).Unix() || until > time.Now().Add(15*time.Minute).Unix() {
+				t.Fatalf("prazo da punição: %v", memberForm)
+			}
+		} else if memberForm.Has("until_date") {
+			t.Fatalf("punição sem prazo incluiu até quando: %v", memberForm)
+		}
+		if rule.action == muteMember && (!strings.Contains(memberForm.Get("permissions"), `"can_send_messages":false`) ||
+			memberForm.Get("use_independent_chat_permissions") != "true") {
+			t.Fatalf("permissões de silêncio: %v", memberForm)
+		}
+		var audited bool
+		err = testDB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM macunaima_group_events
+			WHERE group_id = -101 AND message_id = $1 AND kind = $2 AND channel_id = -303)`, message.ID, rule.event).Scan(&audited)
+		if err != nil || !audited {
+			t.Fatalf("punição %d sem auditoria: %v", rule.action, err)
+		}
+	}
+	otherGroup, err := panel.store.settings(ctx, -202)
+	defaultPunishment := punishment{Action: deleteMessage, Minutes: 60}
+	if err != nil || otherGroup.SpamPunishment != defaultPunishment || otherGroup.NudityPunishment != defaultPunishment {
+		t.Fatalf("configuração de punições vazou para outro grupo: %+v, %v", otherGroup, err)
+	}
 }
 
 func TestDashboardPublicRoute(t *testing.T) {
@@ -254,6 +340,24 @@ func TestDashboardPublicRoute(t *testing.T) {
 		}
 		if expected == http.StatusUnauthorized && !strings.HasPrefix(response.Header().Get("WWW-Authenticate"), `Basic realm="Macunaima"`) {
 			t.Error("a rota pública deve identificar a autenticação do painel")
+		}
+	}
+}
+
+func TestPunishmentPriority(t *testing.T) {
+	weakToStrong := []punishment{
+		{Action: publishDetection, Minutes: 60},
+		{Action: deleteMessage, Minutes: 60},
+		{Action: muteMember, Minutes: 15},
+		{Action: muteMember, Minutes: 60},
+		{Action: banMember, Minutes: 15},
+		{Action: banMember, Minutes: 60},
+		{Action: banMemberPermanently, Minutes: 1},
+	}
+	for i := 1; i < len(weakToStrong); i++ {
+		stronger, weaker := weakToStrong[i], weakToStrong[i-1]
+		if !stronger.strongerThan(weaker) || weaker.strongerThan(stronger) {
+			t.Errorf("prioridade incorreta entre %+v e %+v", stronger, weaker)
 		}
 	}
 }

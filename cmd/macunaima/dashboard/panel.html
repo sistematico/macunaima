@@ -140,10 +140,13 @@
       <div class="card-heading"><div><h2 id="settings-title">Preferências</h2><p>Defina as regras deste grupo.</p></div></div>
       <form method="post" action="{{.BasePath}}/groups/{{.Group.ID}}" hx-post="{{.BasePath}}/groups/{{.Group.ID}}" hx-target="#group-panel" hx-swap="outerHTML" hx-sync="this:drop">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <label class="setting"><span><strong>Detecção de spam</strong><small>Analisar textos e legendas com Gemini e remover spam.</small></span><input class="toggle" type="checkbox" name="spam" {{if .Group.SpamEnabled}}checked{{end}}></label>
+        <label class="setting"><span><strong>Detecção de spam</strong><small>Analisar textos e legendas com Gemini.</small></span><input class="toggle" type="checkbox" name="spam" {{if .Group.SpamEnabled}}checked{{end}}></label>
         {{if not .SpamReady}}<p class="notice info">Configure <code>GEMINI_API_KEY</code> no serviço para ativar o anti-spam.</p>{{end}}
         <label class="setting"><span><strong>Análise de links</strong><small>Incluir os endereços na análise de spam sem abrir as páginas.</small></span><input class="toggle" type="checkbox" name="links" {{if .Group.InspectLinks}}checked{{end}}></label>
-        <label class="setting"><span><strong>Detecção de nudez</strong><small>Analisar fotos e quadros de vídeos localmente e remover nudez detectada.</small></span><input class="toggle" type="checkbox" name="nudity" {{if .Group.NudityEnabled}}checked{{end}}></label>
+        {{template "punishment" (punishmentField "spam" "spam" .Group.SpamPunishment)}}
+        <label class="setting"><span><strong>Detecção de nudez</strong><small>Analisar fotos e quadros de vídeos localmente.</small></span><input class="toggle" type="checkbox" name="nudity" {{if .Group.NudityEnabled}}checked{{end}}></label>
+        {{template "punishment" (punishmentField "nudity" "nudez" .Group.NudityPunishment)}}
+        <p class="punishment-hint" id="punishment-hint">Silenciar e banir exigem um supergrupo e permissão para banir usuários. O Telegram apaga as mensagens anteriores do autor no supergrupo ao bani-lo.</p>
         <div class="audit-channel">
           <label for="log-channel-id">ID do canal de logs</label>
           <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="-1001234567890" aria-describedby="log-channel-hint">
@@ -180,5 +183,23 @@
   {{else}}
   <p class="notice error" role="alert">{{.Error}}</p>
   {{end}}
+</div>
+{{end}}
+
+{{define "punishment"}}
+<div class="punishment-fields">
+  <label for="{{.Name}}-action">Ação para {{.Label}}
+    <select id="{{.Name}}-action" name="{{.Name}}_action" aria-describedby="punishment-hint">
+      <option value="0" {{if eq .Action 0}}selected{{end}}>Apenas registrar</option>
+      <option value="1" {{if eq .Action 1}}selected{{end}}>Apagar mensagem</option>
+      <option value="2" {{if eq .Action 2}}selected{{end}}>Apagar e silenciar</option>
+      <option value="3" {{if eq .Action 3}}selected{{end}}>Apagar e banir temporariamente</option>
+      <option value="4" {{if eq .Action 4}}selected{{end}}>Apagar e banir permanentemente</option>
+    </select>
+  </label>
+  <label for="{{.Name}}-minutes">Duração em minutos
+    <input id="{{.Name}}-minutes" name="{{.Name}}_minutes" type="number" min="1" max="{{.MaxMinutes}}" value="{{.Minutes}}" required aria-describedby="{{.Name}}-minutes-hint">
+    <small id="{{.Name}}-minutes-hint">Para silêncio e banimento temporário.</small>
+  </label>
 </div>
 {{end}}

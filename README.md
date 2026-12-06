@@ -2,9 +2,11 @@
 
 ![Macunaíma](./assets/macunaima.jpg)
 
-Macunaíma é um bot de moderação para grupos do Telegram. Ele remove spam identificado pelo Google Gemini e nudez detectada localmente em fotos e vídeos. Cada grupo controla os filtros e o canal de logs pelo painel.
+Macunaíma é um bot de moderação para grupos do Telegram. Ele detecta spam com o Google Gemini e analisa fotos e vídeos localmente para identificar nudez. Cada grupo controla os filtros, as punições e o canal de logs pelo painel.
 
 O processo Go valida `BOT_TOKEN` na inicialização e recebe mensagens novas e editadas via `getUpdates`. O mesmo binário também serve o painel administrativo. A implementação original em TypeScript está no branch `ts`.
+
+O código, os testes e os recursos incorporados ao binário ficam em `cmd/macunaima`. Os scripts e playbooks da VPS ficam em `deploy`.
 
 ## Painel com Podman
 
@@ -31,13 +33,13 @@ unset macunaima_token
 
 ### Usar um PostgreSQL existente
 
-Ao executar `go run .` ou o binário fora do contêiner, exporte `BOT_TOKEN` e `DATABASE_URL`. Defina `GEMINI_API_KEY` para o filtro de spam. Para servir o painel, defina também `DASHBOARD_ADDR=127.0.0.1:8080` e `DASHBOARD_PASSWORD`. Com `DATABASE_URL` e sem `DASHBOARD_ADDR`, o serviço modera usando as preferências já salvas. O usuário do banco precisa poder criar e atualizar as tabelas durante a inicialização.
+Ao executar `go run ./cmd/macunaima` ou o binário fora do contêiner, exporte `BOT_TOKEN` e `DATABASE_URL`. Defina `GEMINI_API_KEY` para o filtro de spam. Para servir o painel, defina também `DASHBOARD_ADDR=127.0.0.1:8080` e `DASHBOARD_PASSWORD`. Com `DATABASE_URL` e sem `DASHBOARD_ADDR`, o serviço modera usando as preferências já salvas. O usuário do banco precisa poder criar e atualizar as tabelas durante a inicialização.
 
 Para habilitar a análise de nudez fora do contêiner, instale `ffmpeg` e `ffprobe` no `PATH`, crie um ambiente virtual com Python 3.10 ou superior e exporte o caminho absoluto do interpretador em `NUDITY_PYTHON`. O padrão é o `python3` disponível no `PATH`.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r moderation/requirements.txt
+.venv/bin/python -m pip install -r cmd/macunaima/moderation/requirements.txt
 export NUDITY_PYTHON="$PWD/.venv/bin/python"
 ```
 
@@ -47,7 +49,8 @@ Em uma instalação atrás de proxy, use `DASHBOARD_BASE_PATH` para servir o pai
 
 - **Spam.** O bot envia o texto ou a legenda ao Gemini 3.1 Flash-Lite e só age sobre um veredito booleano válido. Com **Análise de links** ativada, inclui os endereços visíveis e os destinos ocultos em links do Telegram. O bot analisa os endereços como texto, sem navegar nos sites. Com a opção desligada, retira da análise as URLs identificadas. [Saídas estruturadas do Gemini](https://ai.google.dev/gemini-api/docs/structured-output)
 - **Nudez.** O bot baixa fotos e vídeos de até 20 MB pela API do Telegram. O FFmpeg prepara uma imagem por foto ou até 24 quadros distribuídos pelo vídeo, com frequência máxima de um quadro por segundo. O avmosaic 0.1.2 roda em CPU com o modelo NudeNet 320n e sinaliza classes explícitas a partir de 0,60 de confiança. A análise também aceita vídeos circulares, animações e documentos de mídia em formatos suportados. As mídias ficam em arquivos temporários e são removidas ao fim da análise. A amostragem pode perder cenas breves, e a classificação pode ter falsos positivos. [avmosaic](https://pypi.org/project/avmosaic/0.1.2/) · [Limite de download do Telegram](https://core.telegram.org/bots/api#getfile)
-- **Remoção.** Uma detecção positiva de qualquer filtro basta para tentar apagar a mensagem. Quando um filtro falha, o outro ainda pode produzir um veredito. Administradores e mensagens publicadas em nome de um chat com autoria individual oculta são isentos. Falhas ao verificar o autor preservam a mensagem. Captcha e limite de avisos continuam como preferências reservadas.
+- **Punições.** Escolha uma ação por filtro no painel de cada grupo. O bot pode apenas registrar a detecção, apagar a mensagem, apagar e silenciar o autor, ou apagar e bani-lo temporária ou permanentemente. O padrão para grupos existentes é apagar a mensagem. Para silêncio ou banimento temporário, informe de 1 a 525.600 minutos. Silêncio e banimento exigem um supergrupo e que o bot possa banir usuários. Ao banir, o Telegram também apaga as mensagens anteriores do autor no supergrupo. [Telegram Bot API](https://core.telegram.org/bots/api#banchatmember)
+- **Aplicação das regras.** Se os dois filtros detectarem a mesma mensagem, prevalece o banimento permanente, seguido de banimento temporário, silêncio, remoção e registro. Entre duas punições temporárias do mesmo tipo, vale a mais longa. Se um filtro falhar, o outro ainda pode agir. Administradores e mensagens publicadas em nome de um chat com autoria individual oculta são isentos. Falhas ao verificar o autor preservam a mensagem. Captcha e limite de avisos continuam como preferências reservadas.
 - **Auditoria.** O canal recebe alterações do painel, resultados das análises, isenções, tentativas de remoção, remoções e erros. Cada evento identifica o grupo e, quando aplicável, a mensagem. O histórico e o canal recebem metadados e mensagens de erro resumidas, sem copiar textos, URLs, arquivos nem credenciais. Ao configurar o canal, registros anteriores sem destino entram na fila.
 - **Falhas de publicação.** A fila fica no PostgreSQL e tenta publicar de novo um minuto após cada falha. A entrega posterior registra a falha anterior. Um envio sem confirmação pode ser repetido com o mesmo ID de evento. Eventos já associados a um canal mantêm aquele destino após trocas no painel. Durante falhas ao gravar no banco, o serviço tenta publicar diretamente se já tiver o ID do canal. Falhas gerais sem destino conhecido aparecem no log do processo.
 
@@ -72,7 +75,7 @@ O comando compila o binário Linux em `dist/macunaima`, roda o [playbook](deploy
 
 O [inventário padrão](deploy/inventory.example.yml) usa `root@ate` na porta `2200`. O alias precisa resolver na máquina que executa o Ansible e a chave SSH da VPS precisa estar em `known_hosts`. Para usar outro arquivo de inventário, rode `make vps-deploy VPS_INVENTORY=caminho/do/inventario.yml`. O binário usa `amd64` por padrão. Se a VPS usar `aarch64`, passe `VPS_GOARCH=arm64`. Se o seu inventário usa um usuário com senha de sudo, passe `ANSIBLE_ARGS=-K`.
 
-O playbook usa o `BOT_TOKEN` de `/etc/macunaima.env` quando esse arquivo já existe. Na primeira instalação, se o arquivo estiver ausente, forneça o token pelo ambiente do Ansible. O exemplo abaixo lê o token sem exibi-lo no terminal. Rode no Bash.
+O playbook usa o `BOT_TOKEN` de `/etc/macunaima/macunaima.env`. Em instalações existentes, `make vps-provision` migra o arquivo de ambiente e atualiza a unit do systemd. Na primeira instalação, forneça o token pelo ambiente do Ansible. O exemplo abaixo lê o token sem exibi-lo no terminal. Rode no Bash.
 
 ```bash
 read -rs -p 'Token do bot: ' macunaima_token
@@ -81,7 +84,7 @@ MACUNAIMA_BOT_TOKEN="$macunaima_token" make vps-deploy
 unset macunaima_token
 ```
 
-Para habilitar o filtro de spam na VPS, adicione `GEMINI_API_KEY` ao arquivo privado `/etc/macunaima.env` e reinicie `macunaima.service`. O playbook instala o FFmpeg e prepara o ambiente Python do avmosaic em `/opt/macunaima-nudity`. Em instalações existentes, rode `make vps-provision` para instalar essas dependências antes da primeira atualização que usa a análise de mídia.
+Para habilitar o filtro de spam na VPS, adicione `GEMINI_API_KEY` ao arquivo privado `/etc/macunaima/macunaima.env` e reinicie `macunaima.service`. O playbook instala o FFmpeg e prepara o ambiente Python do avmosaic em `/opt/macunaima-nudity`. Em instalações existentes, rode `make vps-provision` para instalar essas dependências antes da primeira atualização que usa a análise de mídia.
 
 O DNS de `bots.paxa.dev` deve apontar para a origem `ate`. Libere as portas 80 e 443 para o Caddy emitir o certificado. Com o proxy do Cloudflare, use **Full (strict)** após a emissão do certificado na origem. Entre no painel com o usuário `admin` e consulte a senha por uma sessão SSH administrativa com `ssh root@ate cat /etc/macunaima/dashboard.env`.
 
@@ -129,4 +132,4 @@ systemctl status macunaima.service
 sudo journalctl -u macunaima.service -n 50 --no-pager
 ```
 
-Se o primeiro deploy falhar ao iniciar, consulte o journal, corrija a configuração da VPS e reexecute o workflow pela aba **Actions**. Para alterar o token, atualize `/etc/macunaima.env` e reinicie o serviço com `sudo systemctl restart macunaima.service`.
+Se o primeiro deploy falhar ao iniciar, consulte o journal, corrija a configuração da VPS e reexecute o workflow pela aba **Actions**. Para alterar o token, atualize `/etc/macunaima/macunaima.env` e reinicie o serviço com `sudo systemctl restart macunaima.service`.
