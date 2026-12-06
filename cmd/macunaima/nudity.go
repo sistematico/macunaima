@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -28,6 +29,26 @@ const (
 
 //go:embed moderation/nudity.py
 var nudityScript string
+
+func (m moderator) sendMediaDebug(parent context.Context, groupID, messageID int64, mediaType string, elapsed time.Duration, nude bool, analysisErr error) {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	result := "Nenhuma nudez detectada."
+	switch {
+	case analysisErr != nil:
+		result = "Falha na análise de nudez. " + analysisErr.Error()
+	case nude:
+		result = "Nudez detectada."
+	}
+	body := fmt.Sprintf("Debug de mídia\nGrupo: %d\nMensagem: %d\nMídia: %s\nTempo de análise: %d ms\nResultado: %s",
+		groupID, messageID, mediaType, elapsed.Milliseconds(), result)
+	delivered, total, err := m.notifyAdmins(ctx, groupID, body)
+	if err != nil && parent.Err() == nil {
+		log.Printf("grupo=%d mensagem=%d falha ao consultar administradores para debug de mídia: %v", groupID, messageID, err)
+	} else if delivered < total && parent.Err() == nil {
+		log.Printf("grupo=%d mensagem=%d debug de mídia entregue a %d de %d administradores", groupID, messageID, delivered, total)
+	}
+}
 
 func (message telegramMessage) media() (*telegramFile, string) {
 	var best *telegramFile

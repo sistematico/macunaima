@@ -71,7 +71,23 @@
   </section>
   {{template "register" .}}
 </div>
+{{template "commands" .}}
 {{template "foot" .}}
+{{end}}
+
+{{define "commands"}}
+<section class="card commands" aria-labelledby="commands-title">
+  <h2 id="commands-title">Comandos no Telegram</h2>
+  <p>Use em grupos cadastrados, mesmo com os filtros desligados.</p>
+  <dl>
+    <dt><code>/ban [motivo opcional]</code></dt>
+    <dd>Administradores podem responder a uma mensagem para banir permanentemente seu autor e apagar as duas mensagens. O motivo fica na auditoria do grupo. Requer um supergrupo e permissões para o bot banir usuários e apagar mensagens.</dd>
+    <dt><code>/report</code> ou <code>/reportar</code></dt>
+    <dd>Membros sem cargo de administrador podem avisar os administradores no privado. Responda à mensagem que deseja denunciar para incluí-la como referência. Para receber avisos, inicie uma conversa privada com <a href="https://t.me/{{.BotName}}">@{{.BotName}}</a>.</dd>
+    <dt><code>/ping</code></dt>
+    <dd>Administradores recebem <code>pong</code> com o tempo de processamento em milissegundos.</dd>
+  </dl>
+</section>
 {{end}}
 
 {{define "groups"}}
@@ -146,6 +162,7 @@
         {{template "punishment" (punishmentField "spam" "spam" .Group.SpamPunishment)}}
         <label class="setting"><span><strong>Detecção de nudez</strong><small>Analisar fotos e quadros de vídeos localmente.</small></span><input class="toggle" type="checkbox" name="nudity" {{if .Group.NudityEnabled}}checked{{end}}></label>
         {{template "punishment" (punishmentField "nudity" "nudez" .Group.NudityPunishment)}}
+        <label class="setting"><span><strong>Debug de mídia</strong><small>Enviar o resultado de cada análise de nudez aos administradores no privado. Para receber, inicie uma conversa com o bot.</small></span><input class="toggle" type="checkbox" name="media_debug" {{if .Group.MediaDebugEnabled}}checked{{end}}></label>
         <p class="punishment-hint" id="punishment-hint">Silenciar e banir exigem um supergrupo e permissão para banir usuários. O Telegram apaga as mensagens anteriores do autor no supergrupo ao bani-lo.</p>
         <div class="audit-channel">
           <label for="log-channel-id">ID do canal de logs</label>
@@ -180,6 +197,7 @@
       {{else}}<p class="history-empty">Nenhum evento registrado.</p>{{end}}
     </section>
   </div>
+  {{template "commands" .}}
   {{else}}
   <p class="notice error" role="alert">{{.Error}}</p>
   {{end}}

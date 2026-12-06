@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -24,10 +25,20 @@ type moderator struct {
 }
 
 type telegramMember struct {
-	Status             string `json:"status"`
-	CanPostMessages    bool   `json:"can_post_messages"`
-	CanRestrictMembers bool   `json:"can_restrict_members"`
-	UntilDate          int64  `json:"until_date"`
+	User               telegramUser `json:"user"`
+	Status             string       `json:"status"`
+	CanPostMessages    bool         `json:"can_post_messages"`
+	CanRestrictMembers bool         `json:"can_restrict_members"`
+	UntilDate          int64        `json:"until_date"`
+}
+
+func (member telegramMember) isAdmin() bool {
+	return member.Status == "administrator" || member.Status == "creator"
+}
+
+type telegramUser struct {
+	ID    int64 `json:"id"`
+	IsBot bool  `json:"is_bot"`
 }
 
 type telegramFile struct {
@@ -50,10 +61,11 @@ type telegramMessage struct {
 		ID   int64  `json:"id"`
 		Type string `json:"type"`
 	} `json:"chat"`
-	From *struct {
-		ID int64 `json:"id"`
-	} `json:"from"`
-	SenderChat *struct {
+	From          *telegramUser    `json:"from"`
+	ReplyTo       *telegramMessage `json:"reply_to_message"`
+	EditDate      int64            `json:"edit_date"`
+	ForwardOrigin json.RawMessage  `json:"forward_origin"`
+	SenderChat    *struct {
 		ID int64 `json:"id"`
 	} `json:"sender_chat"`
 	Text            string           `json:"text"`
@@ -118,6 +130,7 @@ func pause(ctx context.Context, duration time.Duration) {
 }
 
 func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool {
+	started := time.Now()
 	if message.Chat.Type != "group" && message.Chat.Type != "supergroup" {
 		return true
 	}
@@ -136,6 +149,9 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 		return false
 	}
+	if message.EditDate == 0 && m.handleCommand(ctx, group, message, started) {
+		return true
+	}
 	if group.LogChannelID == 0 {
 		return true
 	}
@@ -152,14 +168,12 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		m.record(ctx, group, message.ID, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
 		return true
 	}
-	params := chatParams(group.ID)
-	params.Set("user_id", strconv.FormatInt(message.From.ID, 10))
-	var member telegramMember
-	if err := telegramGet(ctx, m.client, m.token, "getChatMember", params, &member); err != nil || member.Status == "" {
+	member, err := m.chatMember(ctx, group.ID, message.From.ID)
+	if err != nil {
 		m.record(ctx, group, message.ID, "Falha ao verificar o autor", "Mensagem preservada.")
 		return true
 	}
-	if member.Status == "administrator" || member.Status == "creator" {
+	if member.isAdmin() {
 		m.record(ctx, group, message.ID, "Mensagem isenta", "Autor é administrador do grupo.")
 		return true
 	}
@@ -183,10 +197,13 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	if checkMedia {
+		started := time.Now()
 		nude, err := m.detectNudity(ctx, *file, mediaType)
+		elapsed := time.Since(started)
+		var kind, detail string
 		switch {
 		case err != nil:
-			m.record(ctx, group, message.ID, "Falha na análise de nudez", err.Error())
+			kind, detail = "Falha na análise de nudez", err.Error()
 		case nude:
 			if group.NudityPunishment.Action >= deleteMessage {
 				removals = append(removals, "nudez")
@@ -194,9 +211,13 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 					strongest, punishmentReason = group.NudityPunishment, "nudez"
 				}
 			}
-			m.record(ctx, group, message.ID, "Nudez detectada", mediaType)
+			kind, detail = "Nudez detectada", mediaType
 		default:
-			m.record(ctx, group, message.ID, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
+			kind, detail = "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+"."
+		}
+		m.record(ctx, group, message.ID, kind, detail)
+		if group.MediaDebugEnabled {
+			defer m.sendMediaDebug(ctx, group.ID, message.ID, mediaType, elapsed, nude, err)
 		}
 	}
 	if len(removals) > 0 && ctx.Err() == nil {
@@ -206,6 +227,17 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	return true
+}
+
+func (m moderator) chatMember(ctx context.Context, groupID, userID int64) (telegramMember, error) {
+	params := chatParams(groupID)
+	params.Set("user_id", strconv.FormatInt(userID, 10))
+	var member telegramMember
+	err := telegramGet(ctx, m.client, m.token, "getChatMember", params, &member)
+	if err == nil && member.Status == "" {
+		err = errors.New("o Telegram não confirmou a condição do membro")
+	}
+	return member, err
 }
 
 func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, messageID int64, detail string) {
@@ -308,8 +340,11 @@ func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event group
 	if event.DeliveryError != "" {
 		fmt.Fprintf(&body, "\nPublicação reenviada após falha: %s", event.DeliveryError)
 	}
-	params := chatParams(event.ChannelID)
-	params.Set("text", body.String())
+	return m.sendMessage(ctx, chatParams(event.ChannelID), body.String())
+}
+
+func (m moderator) sendMessage(ctx context.Context, params url.Values, body string) error {
+	params.Set("text", body)
 	var posted struct {
 		ID int64 `json:"message_id"`
 	}
@@ -320,6 +355,23 @@ func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event group
 		return errors.New("o Telegram não confirmou a publicação")
 	}
 	return nil
+}
+
+func (m moderator) notifyAdmins(ctx context.Context, groupID int64, body string) (delivered, total int, err error) {
+	var admins []telegramMember
+	if err := telegramGet(ctx, m.client, m.token, "getChatAdministrators", chatParams(groupID), &admins); err != nil {
+		return 0, 0, err
+	}
+	for _, admin := range admins {
+		if !admin.isAdmin() || admin.User.ID <= 0 || admin.User.IsBot || admin.User.ID == m.bot.ID {
+			continue
+		}
+		total++
+		if ctx.Err() == nil && m.sendMessage(ctx, chatParams(admin.User.ID), body) == nil {
+			delivered++
+		}
+	}
+	return delivered, total, nil
 }
 
 func auditTitle(kind string) string {

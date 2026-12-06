@@ -32,14 +32,14 @@ func (p punishment) timed() bool {
 	return p.Action == muteMember || p.Action == banMember
 }
 
-func (m moderator) punishMember(ctx context.Context, group dashboardGroup, message *telegramMessage, member telegramMember, p punishment, violation string) {
+func (m moderator) punishMember(ctx context.Context, group dashboardGroup, message *telegramMessage, member telegramMember, p punishment, violation string) bool {
 	if message.Chat.Type != "supergroup" {
 		m.record(ctx, group, message.ID, "Punição não aplicada", "Silenciar ou banir exige um supergrupo do Telegram.")
-		return
+		return false
 	}
 	if member.Status == "kicked" && (member.UntilDate == 0 || p.Action != banMemberPermanently) {
 		m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
-		return
+		return p.Action == banMemberPermanently
 	}
 	params := chatParams(group.ID)
 	params.Set("user_id", strconv.FormatInt(message.From.ID, 10))
@@ -54,13 +54,13 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 		until := time.Now().Add(time.Duration(p.Minutes) * time.Minute).Unix()
 		if p.Action == muteMember && member.Status == "restricted" && (member.UntilDate == 0 || member.UntilDate >= until) {
 			m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
-			return
+			return false
 		}
 		params.Set("until_date", strconv.FormatInt(until, 10))
 		detail = fmt.Sprintf("%s · %d min · até %s", violation, p.Minutes, time.Unix(until, 0).UTC().Format(time.RFC3339))
 	}
 	if !m.record(ctx, group, message.ID, "Tentativa de aplicar punição", action+" · "+detail) || ctx.Err() != nil {
-		return
+		return false
 	}
 	var applied bool
 	if err := telegramPost(ctx, m.client, m.token, method, params, &applied); err != nil {
@@ -69,5 +69,7 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 		m.record(ctx, group, message.ID, "Falha ao aplicar punição", "O Telegram não confirmou a punição.")
 	} else {
 		m.record(ctx, group, message.ID, success, detail)
+		return true
 	}
+	return false
 }

@@ -121,7 +121,11 @@ code { font-size: .84rem; overflow-wrap: anywhere; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(240px, 1fr); align-items: start; gap: 17px; margin-top: 23px; }
 .card { min-width: 0; min-height: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 9px 24px #243b2310; }
-.groups-card, .register-card, .settings, .history { padding: clamp(17px, 2.3vw, 27px); }
+.groups-card, .register-card, .settings, .history, .commands { padding: clamp(17px, 2.3vw, 27px); }
+.commands { min-height: auto; margin-top: 23px; }
+.commands p, .commands dd { margin: 7px 0 0; color: var(--muted); font-size: .9rem; }
+.commands dl { margin: 16px 0 0; }
+.commands dt:not(:first-child) { margin-top: 14px; }
 .card-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .card-heading p, .register-card > p, .history > p { margin-top: 7px; color: var(--muted); font-size: .9rem; }
 .search { display: flex; gap: 8px; margin: 19px 0 13px; }

@@ -276,8 +276,9 @@ func (d dashboard) save(w http.ResponseWriter, r *http.Request) {
 	limit, err := strconv.Atoi(r.PostForm.Get("warning_limit"))
 	settings := groupSettings{
 		SpamEnabled: r.PostForm.Get("spam") == "on", InspectLinks: r.PostForm.Get("links") == "on",
-		NudityEnabled:  r.PostForm.Get("nudity") == "on",
-		CaptchaEnabled: r.PostForm.Get("captcha") == "on", WarningLimit: limit,
+		NudityEnabled:     r.PostForm.Get("nudity") == "on",
+		MediaDebugEnabled: r.PostForm.Get("media_debug") == "on",
+		CaptchaEnabled:    r.PostForm.Get("captcha") == "on", WarningLimit: limit,
 	}
 	if err != nil {
 		settings.WarningLimit = 0

@@ -13,14 +13,15 @@ import (
 var dashboardSchema string
 
 type groupSettings struct {
-	SpamEnabled      bool
-	InspectLinks     bool
-	NudityEnabled    bool
-	LogChannelID     int64
-	CaptchaEnabled   bool
-	WarningLimit     int
-	SpamPunishment   punishment
-	NudityPunishment punishment
+	SpamEnabled       bool
+	InspectLinks      bool
+	NudityEnabled     bool
+	MediaDebugEnabled bool
+	LogChannelID      int64
+	CaptchaEnabled    bool
+	WarningLimit      int
+	SpamPunishment    punishment
+	NudityPunishment  punishment
 }
 
 type dashboardGroup struct {
@@ -88,11 +89,13 @@ func (s dashboardStore) settings(ctx context.Context, id int64) (dashboardGroup,
 	var group dashboardGroup
 	err := s.db.QueryRow(ctx, `
 		SELECT id, title, spam_enabled, inspect_links, nudity_enabled, COALESCE(log_channel_id, 0),
-		       captcha_enabled, warning_limit, spam_action, spam_minutes, nudity_action, nudity_minutes
+		       captcha_enabled, warning_limit, spam_action, spam_minutes, nudity_action, nudity_minutes,
+		       media_debug_enabled
 		FROM macunaima_groups WHERE id = $1`, id).
 		Scan(&group.ID, &group.Title, &group.SpamEnabled, &group.InspectLinks, &group.NudityEnabled,
 			&group.LogChannelID, &group.CaptchaEnabled, &group.WarningLimit, &group.SpamPunishment.Action,
-			&group.SpamPunishment.Minutes, &group.NudityPunishment.Action, &group.NudityPunishment.Minutes)
+			&group.SpamPunishment.Minutes, &group.NudityPunishment.Action, &group.NudityPunishment.Minutes,
+			&group.MediaDebugEnabled)
 	return group, err
 }
 
@@ -126,13 +129,15 @@ func (s dashboardStore) save(ctx context.Context, id int64, settings groupSettin
 			UPDATE macunaima_groups AS g
 			SET spam_enabled = $2, inspect_links = $3, captcha_enabled = $4, warning_limit = $5,
 			    nudity_enabled = $6, log_channel_id = NULLIF($7::bigint, 0),
-			    spam_action = $8, spam_minutes = $9, nudity_action = $10, nudity_minutes = $11
+			    spam_action = $8, spam_minutes = $9, nudity_action = $10, nudity_minutes = $11,
+			    media_debug_enabled = $12
 			FROM previous
 			WHERE g.id = previous.id
 			  AND (g.spam_enabled, g.inspect_links, g.captcha_enabled, g.warning_limit, g.nudity_enabled, g.log_channel_id,
-			       g.spam_action, g.spam_minutes, g.nudity_action, g.nudity_minutes)
+			       g.spam_action, g.spam_minutes, g.nudity_action, g.nudity_minutes, g.media_debug_enabled)
 			      IS DISTINCT FROM ($2::boolean, $3::boolean, $4::boolean, $5::smallint,
-			                        $6::boolean, NULLIF($7::bigint, 0), $8::smallint, $9::integer, $10::smallint, $11::integer)
+			                        $6::boolean, NULLIF($7::bigint, 0), $8::smallint, $9::integer,
+			                        $10::smallint, $11::integer, $12::boolean)
 			RETURNING g.id, previous.log_channel_id AS old_channel, g.log_channel_id AS new_channel
 		), queued AS (
 			UPDATE macunaima_group_events e
@@ -144,6 +149,6 @@ func (s dashboardStore) save(ctx context.Context, id int64, settings groupSettin
 		SELECT id, 'settings', COALESCE(new_channel, old_channel) FROM updated`,
 		id, settings.SpamEnabled, settings.InspectLinks, settings.CaptchaEnabled, settings.WarningLimit,
 		settings.NudityEnabled, settings.LogChannelID, settings.SpamPunishment.Action, settings.SpamPunishment.Minutes,
-		settings.NudityPunishment.Action, settings.NudityPunishment.Minutes)
+		settings.NudityPunishment.Action, settings.NudityPunishment.Minutes, settings.MediaDebugEnabled)
 	return err
 }

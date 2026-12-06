@@ -19,6 +19,7 @@ CREATE INDEX IF NOT EXISTS macunaima_group_events_recent
 
 ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS nudity_enabled boolean NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS media_debug_enabled boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS log_channel_id bigint CHECK (log_channel_id < 0);
 
 ALTER TABLE macunaima_groups

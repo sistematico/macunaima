@@ -156,10 +156,12 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 	update.Set("log_channel_id", "-303")
 	update.Set("nudity", "on")
+	update.Set("media_debug", "on")
 	for range 2 {
 		response := do("POST", "/groups/-101", update, true)
 		if body := response.Body.String(); response.Code != 200 ||
 			!strings.Contains(body, "Preferências salvas.") ||
+			!strings.Contains(body, `name="media_debug" checked`) ||
 			strings.Count(body, "Preferências atualizadas") != 1 ||
 			strings.Count(body, "Grupo cadastrado") != 1 {
 			t.Fatalf("salvar preferências: %d %s", response.Code, body)
@@ -169,6 +171,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	other := do("GET", "/groups/-202", nil, false)
 	if body := other.Body.String(); other.Code != 200 ||
 		!strings.Contains(body, `value="3"`) ||
+		strings.Contains(body, `name="media_debug" checked`) ||
 		strings.Contains(body, "Preferências atualizadas") {
 		t.Fatalf("preferências ou histórico vazaram entre grupos: %d %s", other.Code, body)
 	}
@@ -208,7 +211,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	message.ID, message.From.ID = 44, 789
 	service.moderate(ctx, &message)
 	group, events, err := panel.store.group(ctx, -101)
-	if err != nil || !group.NudityEnabled || group.LogChannelID != -303 {
+	if err != nil || !group.NudityEnabled || !group.MediaDebugEnabled || group.LogChannelID != -303 {
 		t.Fatalf("configuração após a moderação: %+v %v", group, err)
 	}
 	expected := map[int64]string{42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
@@ -273,6 +276,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatalf("punição sem permissão de banir: HTTP %d, %s", response.Code, response.Body)
 	}
 	canRestrict = true
+	update.Del("media_debug")
 	for i, rule := range []struct {
 		action punishmentAction
 		method string
@@ -290,7 +294,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 			t.Fatalf("salvar punição %d: HTTP %d, %s", rule.action, response.Code, response.Body)
 		}
 		group, err := panel.store.settings(ctx, -101)
-		if err != nil || group.SpamPunishment != (punishment{Action: rule.action, Minutes: 15}) ||
+		if err != nil || group.MediaDebugEnabled || group.SpamPunishment != (punishment{Action: rule.action, Minutes: 15}) ||
 			group.NudityPunishment != (punishment{Action: publishDetection, Minutes: 120}) {
 			t.Fatalf("punições salvas: %+v, %v", group, err)
 		}
@@ -326,6 +330,10 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if err != nil || otherGroup.SpamPunishment != defaultPunishment || otherGroup.NudityPunishment != defaultPunishment {
 		t.Fatalf("configuração de punições vazou para outro grupo: %+v, %v", otherGroup, err)
 	}
+
+	t.Run("comandos em grupo sem filtros", func(t *testing.T) {
+		testGroupCommands(t, moderator{store: panel.store, bot: panel.bot})
+	})
 }
 
 func TestDashboardPublicRoute(t *testing.T) {
