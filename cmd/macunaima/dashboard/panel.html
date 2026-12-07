@@ -128,9 +128,9 @@
   <p>Adicione o bot ao grupo no Telegram e promova-o a administrador.</p>
   <form action="{{.BasePath}}/groups" method="post" hx-post="{{.BasePath}}/groups" hx-target="#cadastro" hx-swap="outerHTML" hx-sync="this:drop">
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label for="chat-id">ID do grupo</label>
-    <input id="chat-id" name="chat_id" value="{{.ChatID}}" maxlength="20" pattern="-[0-9]+" placeholder="-1001234567890" aria-describedby="chat-hint" required>
-    <small id="chat-hint">Use o valor numérico de <code>chat.id</code>, incluindo o sinal de menos.</small>
+    <label for="chat-id">ID ou @nome de usuário do grupo</label>
+    <input id="chat-id" name="chat_id" value="{{.ChatID}}" maxlength="33" pattern="-[0-9]+|@[A-Za-z0-9_]{1,32}" placeholder="@meugrupo" aria-describedby="chat-hint" required>
+    <small id="chat-hint">Use o nome de usuário público (como <code>@meugrupo</code>) ou o ID numérico com sinal de menos (como <code>-1001234567890</code>).</small>
     {{if .RegisterError}}<p class="notice error" role="alert">{{.RegisterError}}</p>{{end}}
     <button class="button primary" type="submit">Verificar e cadastrar <span aria-hidden="true">→</span></button>
   </form>

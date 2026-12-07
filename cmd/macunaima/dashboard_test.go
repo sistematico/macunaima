@@ -103,14 +103,23 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				}
 				result = `{"message_id":77}`
 			case strings.HasSuffix(r.URL.Path, "/getChat"):
-				title := "Grupo Rio"
-				if id == "-202" {
-					title = "Grupo Serra"
-				}
-				result = `{"id":` + id + `,"title":"` + title + `","type":"supergroup"}`
-				if id == "-303" {
+				switch id {
+				case "-101", "@gruporio":
+					result = `{"id":-101,"title":"Grupo Rio","type":"supergroup"}`
+				case "-202", "@meugrupo":
+					result = `{"id":-202,"title":"Grupo Serra","type":"supergroup"}`
+				case "-303", "@meucanal":
 					result = `{"id":-303,"type":"channel"}`
+				case "@semadmin":
+					result = `{"id":-404,"title":"Grupo sem administrador","type":"supergroup"}`
+				default:
+					t.Errorf("consulta inesperada a getChat: %q", id)
+					return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
 				}
+			case strings.HasPrefix(id, "@"):
+				t.Errorf("getChatMember deve receber o ID numérico, recebeu %q", id)
+			case id == "-404" && r.URL.Query().Get("user_id") == "123":
+				result = `{"status":"member"}`
 			case id == "-303" && r.URL.Query().Get("user_id") == "123":
 				result = `{"status":"administrator","can_post_messages":true}`
 			case r.URL.Query().Get("user_id") == "456":
@@ -146,10 +155,26 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		return response
 	}
 
-	for _, id := range []string{"-101", "-202", "-101"} {
-		response := do("POST", "/groups", url.Values{"chat_id": {id}, "csrf": {panel.csrf}}, true)
-		if response.Code != 200 || response.Header().Get("HX-Redirect") != basePath+"/groups/"+id {
-			t.Fatalf("cadastro de %s: %d %s", id, response.Code, response.Body)
+	for _, group := range []struct{ input, id string }{
+		{"-101", "-101"}, {"@meugrupo", "-202"}, {"@gruporio", "-101"},
+	} {
+		response := do("POST", "/groups", url.Values{"chat_id": {group.input}, "csrf": {panel.csrf}}, true)
+		if response.Code != 200 || response.Header().Get("HX-Redirect") != basePath+"/groups/"+group.id {
+			t.Fatalf("cadastro de %s: %d %s", group.input, response.Code, response.Body)
+		}
+	}
+	nativeRegistration := do("POST", "/groups", url.Values{"chat_id": {"@meugrupo"}, "csrf": {panel.csrf}}, false)
+	if nativeRegistration.Code != http.StatusSeeOther || nativeRegistration.Header().Get("Location") != basePath+"/groups/-202" {
+		t.Fatalf("cadastro sem HTMX: %d %s", nativeRegistration.Code, nativeRegistration.Body)
+	}
+	for _, group := range []struct{ input, errorText string }{
+		{"@meucanal", "de um grupo ou supergrupo"},
+		{"@semadmin", "Promova o bot a administrador"},
+		{"@nome inválido", "no formato @meugrupo"},
+	} {
+		response := do("POST", "/groups", url.Values{"chat_id": {group.input}, "csrf": {panel.csrf}}, true)
+		if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), group.errorText) {
+			t.Fatalf("cadastro inválido de %s: %d %s", group.input, response.Code, response.Body)
 		}
 	}
 	update := url.Values{"spam": {"on"}, "warning_limit": {"5"}}

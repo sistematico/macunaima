@@ -33,6 +33,7 @@ var dashboardTemplates = template.Must(template.New("").Funcs(template.FuncMap{
 	},
 }).ParseFS(dashboardFiles, "dashboard/*.html"))
 var dashboardPathPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)*$`)
+var telegramUsernamePattern = regexp.MustCompile(`^@[A-Za-z0-9_]{1,32}$`)
 
 type dashboardPunishmentField struct {
 	Name  string
@@ -215,11 +216,14 @@ func (d dashboard) overview(w http.ResponseWriter, r *http.Request) {
 func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
 	chatID := strings.TrimSpace(r.PostForm.Get("chat_id"))
 	id, err := strconv.ParseInt(chatID, 10, 64)
-	message := "Informe o ID numérico do grupo, começando com um sinal de menos."
+	message := "Informe o ID negativo do grupo ou o nome de usuário no formato @meugrupo."
 	status := http.StatusUnprocessableEntity
-	if err == nil && id < 0 {
+	if (err == nil && id < 0) || telegramUsernamePattern.MatchString(chatID) {
 		var group dashboardGroup
-		group, message = d.telegramGroup(r.Context(), id)
+		group, message = d.telegramGroup(r.Context(), chatID, id)
+		if group.ID < 0 {
+			id = group.ID
+		}
 		if message == "" {
 			if err := d.store.register(r.Context(), group); err == nil {
 				location := d.basePath + "/groups/" + strconv.FormatInt(id, 10)
@@ -234,10 +238,12 @@ func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusServiceUnavailable
 			message = "Não foi possível salvar o grupo. Tente novamente."
 		}
-		if existing, err := d.store.settings(r.Context(), id); err == nil {
-			d.auditFailure(r.Context(), existing, "Falha no cadastro", message)
-		} else {
-			log.Printf("grupo=%d falha no cadastro: %s", id, message)
+		if id < 0 {
+			if existing, err := d.store.settings(r.Context(), id); err == nil {
+				d.auditFailure(r.Context(), existing, "Falha no cadastro", message)
+			} else {
+				log.Printf("grupo=%d falha no cadastro: %s", id, message)
+			}
 		}
 	}
 
@@ -248,33 +254,39 @@ func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
 	d.render(w, r, "register", "overview", status, view)
 }
 
-func (d dashboard) telegramGroup(parent context.Context, id int64) (dashboardGroup, string) {
+func (d dashboard) telegramGroup(parent context.Context, reference string, expectedID int64) (dashboardGroup, string) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
 
-	params := url.Values{"chat_id": {strconv.FormatInt(id, 10)}}
+	params := url.Values{"chat_id": {reference}}
+	if expectedID < 0 {
+		params.Set("chat_id", strconv.FormatInt(expectedID, 10))
+	}
 	var chat struct {
 		ID    int64  `json:"id"`
 		Title string `json:"title"`
 		Type  string `json:"type"`
 	}
 	if err := d.telegram.get(ctx, d.client, d.token, "getChat", params, &chat); err != nil {
-		return dashboardGroup{}, "O Telegram não retornou o grupo. Confira o ID e se o bot foi adicionado."
+		return dashboardGroup{}, "O Telegram não retornou o grupo. Confira o ID ou o @nome de usuário e se o bot foi adicionado."
 	}
-	if chat.ID != id || chat.Title == "" || (chat.Type != "group" && chat.Type != "supergroup") {
-		return dashboardGroup{}, "Use o ID de um grupo ou supergrupo do Telegram."
+	if chat.ID >= 0 || (expectedID < 0 && chat.ID != expectedID) || chat.Title == "" ||
+		(chat.Type != "group" && chat.Type != "supergroup") {
+		return dashboardGroup{}, "Use o ID ou o @nome de usuário de um grupo ou supergrupo do Telegram."
 	}
+	group := dashboardGroup{ID: chat.ID, Title: chat.Title}
+	params.Set("chat_id", strconv.FormatInt(group.ID, 10))
 	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
 	var member struct {
 		Status string `json:"status"`
 	}
 	if err := d.telegram.get(ctx, d.client, d.token, "getChatMember", params, &member); err != nil {
-		return dashboardGroup{}, "Não foi possível verificar o bot no grupo. Tente novamente."
+		return group, "Não foi possível verificar o bot no grupo. Tente novamente."
 	}
 	if member.Status != "administrator" && member.Status != "creator" {
-		return dashboardGroup{}, "Promova o bot a administrador do grupo antes de cadastrar."
+		return group, "Promova o bot a administrador do grupo antes de cadastrar."
 	}
-	return dashboardGroup{ID: chat.ID, Title: chat.Title}, ""
+	return group, ""
 }
 
 func (d dashboard) group(w http.ResponseWriter, r *http.Request) {
