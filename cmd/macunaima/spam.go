@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -92,28 +93,11 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 		return false, errors.New("falha ao preparar a análise Gemini")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
-		bytes.NewReader(payload))
+	resp, err := m.requestGemini(ctx, payload)
 	if err != nil {
-		return false, errors.New("falha ao preparar a solicitação Gemini")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", m.geminiKey)
-	if err := m.reserveGeminiRequest(ctx); err != nil {
 		return false, err
 	}
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return false, errors.New("falha ao conectar à API Gemini")
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return false, m.pauseGeminiRequests(ctx, resp.Header.Get("Retry-After"))
-	}
-	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("a API Gemini retornou HTTP %d", resp.StatusCode)
-	}
 	var body struct {
 		Candidates []struct {
 			FinishReason string `json:"finishReason"`
@@ -144,4 +128,49 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 		return false, errors.New("a API Gemini não retornou um veredito válido")
 	}
 	return *verdict.Spam, nil
+}
+
+func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Response, error) {
+	unavailable := errors.New("a API Gemini retornou HTTP 503")
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+			bytes.NewReader(payload))
+		if err != nil {
+			return nil, errors.New("falha ao preparar a solicitação Gemini")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", m.geminiKey)
+		if err := m.reserveGeminiRequest(ctx); err != nil {
+			if attempt > 0 && errors.Is(err, errGeminiBudgetExhausted) {
+				return nil, unavailable
+			}
+			return nil, err
+		}
+		resp, err := m.client.Do(req)
+		if err != nil {
+			return nil, errors.New("falha ao conectar à API Gemini")
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
+		resp.Body.Close()
+		retryAfter := geminiRetryAfter(resp.Header.Get("Retry-After"))
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests:
+			return nil, m.pauseGeminiRequests(ctx, max(5*time.Minute, retryAfter))
+		case http.StatusServiceUnavailable:
+			delay := max(time.Second, m.geminiQuota.requestInterval, retryAfter)
+			// O polling processa as atualizações do Telegram em sequência.
+			if attempt > 0 || delay > 15*time.Second {
+				return nil, unavailable
+			}
+			pause(ctx, delay)
+			if ctx.Err() != nil {
+				return nil, unavailable
+			}
+		default:
+			return nil, fmt.Errorf("a API Gemini retornou HTTP %d", resp.StatusCode)
+		}
+	}
 }

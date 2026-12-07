@@ -63,13 +63,17 @@ func (m moderator) reserveGeminiRequest(parent context.Context) error {
 	return nil
 }
 
-func (m moderator) pauseGeminiRequests(parent context.Context, retryAfter string) error {
-	delay := 5 * time.Minute
+func geminiRetryAfter(retryAfter string) time.Duration {
 	if seconds, err := strconv.ParseInt(retryAfter, 10, 32); err == nil {
-		delay = max(delay, time.Duration(seconds)*time.Second)
-	} else if retryAt, err := http.ParseTime(retryAfter); err == nil {
-		delay = max(delay, time.Until(retryAt))
+		return time.Duration(seconds) * time.Second
 	}
+	if retryAt, err := http.ParseTime(retryAfter); err == nil {
+		return time.Until(retryAt)
+	}
+	return 0
+}
+
+func (m moderator) pauseGeminiRequests(parent context.Context, delay time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
 	defer cancel()
 	_, err := m.store.db.Exec(ctx, `

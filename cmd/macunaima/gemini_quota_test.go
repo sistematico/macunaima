@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -59,5 +60,62 @@ func testGeminiQuota(t *testing.T, m moderator) {
 	}
 	if calls != 1 {
 		t.Fatalf("esperava uma única chamada HTTP ao Gemini, houve %d", calls)
+	}
+}
+
+func TestGeminiUnavailable(t *testing.T) {
+	db := openDashboardTestDB(t)
+	for _, tc := range []struct {
+		name       string
+		retryAfter string
+		budget     int
+		recover    bool
+		wantCalls  int
+	}{
+		{name: "recuperação", budget: 2, recover: true, wantCalls: 2},
+		{name: "503 persistente", budget: 3, wantCalls: 2},
+		{name: "orçamento esgotado", budget: 1, wantCalls: 1},
+		{name: "espera longa", retryAfter: "60", budget: 2, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if _, err := db.Exec(ctx, `
+				UPDATE macunaima_gemini_quota SET requests = 0, next_request_at = '-infinity'`); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			m := moderator{
+				store:       dashboardStore{db: db},
+				geminiKey:   "test-key",
+				geminiQuota: geminiQuota{requestsPerDay: tc.budget},
+				client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if tc.recover && calls == 2 {
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Body:       io.NopCloser(strings.NewReader(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"spam\":true}"}]}}]}`)),
+						}, nil
+					}
+					return &http.Response{
+						StatusCode: http.StatusServiceUnavailable,
+						Header:     http.Header{"Retry-After": {tc.retryAfter}},
+						Body:       http.NoBody,
+					}, nil
+				})},
+			}
+			spam, err := m.detectSpam(ctx, "mensagem de teste", false, false)
+			if tc.recover {
+				if err != nil || !spam {
+					t.Fatalf("esperava veredito após a nova tentativa, spam=%v, erro=%v", spam, err)
+				}
+			} else if spam || err == nil || !strings.Contains(err.Error(), "503") {
+				t.Fatalf("esperava falha de análise HTTP 503, spam=%v, erro=%v", spam, err)
+			}
+			var requests int
+			err = db.QueryRow(ctx, `SELECT requests FROM macunaima_gemini_quota WHERE singleton`).Scan(&requests)
+			if err != nil || calls != tc.wantCalls || requests != tc.wantCalls {
+				t.Fatalf("esperava %d chamadas reservadas, chamadas=%d, reservas=%d, erro=%v", tc.wantCalls, calls, requests, err)
+			}
+		})
 	}
 }
