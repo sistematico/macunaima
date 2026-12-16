@@ -143,9 +143,13 @@ func TestDashboardBanScopeAndRevocation(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	change := func(action string) {
+	postChange := func(action, end string) *httptest.ResponseRecorder {
 		t.Helper()
-		w := request("POST", "/bans/-1/456", url.Values{"action": {action}, "csrf": {"csrf-teste"}})
+		return request("POST", "/bans/-1/456", url.Values{"action": {action}, "until": {end}, "csrf": {"csrf-teste"}})
+	}
+	change := func(action, end string) {
+		t.Helper()
+		w := postChange(action, end)
 		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/painel/bans?changed=1" {
 			t.Fatalf("%s: HTTP %d: %s", action, w.Code, w.Body)
 		}
@@ -166,7 +170,7 @@ func TestDashboardBanScopeAndRevocation(t *testing.T) {
 	localBan(-1, 0)
 	localBan(-2, until)
 	mustSync(-1, -2)
-	change("global")
+	change("global", "")
 	w := request("GET", "/bans", nil)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Tornar local") || !strings.Contains(w.Body.String(), "Alteração pendente") {
 		t.Fatalf("lista de banimentos: HTTP %d: %s", w.Code, w.Body)
@@ -182,12 +186,38 @@ func TestDashboardBanScopeAndRevocation(t *testing.T) {
 		t.Fatalf("falha de resposta não simulada: %+v, %v", members[-4], err)
 	}
 	mustSync(-4)
-	change("local")
+	for _, end := range []string{"", "inválido", time.Now().UTC().Add(-time.Hour).Format(banEndLayout),
+		time.Now().UTC().Add(367 * 24 * time.Hour).Format(banEndLayout)} {
+		if w := postChange("end", end); w.Code != http.StatusBadRequest {
+			t.Fatalf("término inválido %q: HTTP %d: %s", end, w.Code, w.Body)
+		}
+	}
+	for _, duration := range []time.Duration{30 * time.Minute, 2 * time.Hour} {
+		end := time.Now().UTC().Add(duration).Truncate(time.Minute)
+		change("end", end.Format(banEndLayout))
+		w := request("GET", "/bans", nil)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Tornar permanente") ||
+			!strings.Contains(w.Body.String(), `value="`+end.Format(banEndLayout)+`"`) {
+			t.Fatalf("edição de término: HTTP %d: %s", w.Code, w.Body)
+		}
+		mustSync(-1, -2, -3, -4)
+		if members[-1] != member("kicked", end.Unix()) || members[-2] != member("kicked", max(until, end.Unix())) ||
+			!members[-3].isAdmin() || members[-4] != member("kicked", end.Unix()) {
+			t.Fatalf("término inesperado: %+v", members)
+		}
+	}
+	change("permanent", "")
+	mustSync(-1, -2, -3, -4)
+	if members[-1] != member("kicked", 0) || members[-2] != member("kicked", 0) ||
+		!members[-3].isAdmin() || members[-4] != member("kicked", 0) {
+		t.Fatalf("banimento permanente inesperado: %+v", members)
+	}
+	change("local", "")
 	mustSync(-1, -2, -3, -4)
 	if members[-1] != member("kicked", 0) || members[-2] != member("kicked", until) || members[-4].Status != "left" {
 		t.Fatalf("alcance local inesperado: %+v", members)
 	}
-	change("revoke")
+	change("revoke", "")
 	mustSync(-1)
 	if members[-1].Status != "left" || members[-2] != member("kicked", until) {
 		t.Fatalf("revogação inesperada: %+v", members)

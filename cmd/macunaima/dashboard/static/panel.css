@@ -16,7 +16,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 a { color: inherit; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 :focus-visible { outline: 3px solid #aa7729; outline-offset: 3px; }
 h1, h2, p { margin: 0; }
 h1, h2, .brand strong { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
@@ -127,7 +127,7 @@ code { font-size: .84rem; overflow-wrap: anywhere; }
 .register-card > p { margin-top: 7px; color: var(--muted); font-size: .9rem; }
 .search { display: flex; gap: 8px; margin: 19px 0 13px; }
 .search-field { position: relative; flex: 1; min-width: 0; }
-input:not([type="checkbox"]), select {
+input:not([type="checkbox"]), select, textarea {
   width: 100%;
   min-width: 0;
   height: 42px;
@@ -200,7 +200,19 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
 .group-options .setting:last-child { border-bottom: 0; }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 13px; padding: 15px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
 .setting small { display: block; margin-top: 3px; color: var(--muted); }
-.setting .number { flex: 0 0 70px; }
+.setting .number { flex: 0 0 84px; }
+.captcha-fields { padding: 15px 0; border-bottom: 1px solid var(--line); }
+.captcha-fields > label { display: block; margin-bottom: 6px; font-weight: 700; }
+.captcha-editor { margin-top: 12px; }
+.captcha-editor summary { cursor: pointer; font-weight: 700; }
+.captcha-editor p { margin-block: 8px 12px; color: var(--muted); }
+.captcha-questions { display: grid; gap: 12px; }
+.captcha-questions:not(:empty) { margin-bottom: 12px; }
+.captcha-question label { display: block; font-size: .86rem; font-weight: 700; }
+.captcha-question input, .captcha-question textarea { display: block; margin-top: 5px; font-weight: 400; }
+.captcha-question textarea { height: auto; resize: vertical; }
+.captcha-answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; margin-block: 12px; }
+.captcha-editor button:disabled { opacity: .55; cursor: default; }
 .punishment-fields {
   display: grid;
   gap: 12px;
@@ -219,6 +231,11 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
 .ban-label { display: none; }
 .ban-table small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .ban-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ban-duration { margin-top: 8px; }
+.ban-duration summary { cursor: pointer; color: var(--forest); font-size: .88rem; font-weight: 700; }
+.ban-duration form { margin-top: 6px; }
+.ban-duration label { width: 100%; font-size: .86rem; }
+.ban-duration input { display: block; margin-top: 4px; }
 .audit-channel { padding: 15px 0; border-bottom: 1px solid var(--line); }
 .audit-channel label { display: block; margin-bottom: 6px; font-weight: 700; }
 .audit-channel small { display: block; margin-top: 6px; color: var(--muted); }

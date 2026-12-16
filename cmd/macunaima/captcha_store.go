@@ -6,11 +6,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const captchaColumns = `c.group_id, c.user_id, c.update_id, c.message_id, c.answer, c.expires_at, c.restricted_until, c.outcome`
+const captchaColumns = `c.group_id, c.user_id, c.update_id, c.message_id, c.answer, c.expires_at, c.restricted_until, c.outcome, c.reentry_minutes`
 
 func scanCaptcha(row pgx.Row) (welcomeCaptcha, error) {
 	var c welcomeCaptcha
-	err := row.Scan(&c.GroupID, &c.UserID, &c.UpdateID, &c.MessageID, &c.Answer, &c.ExpiresAt, &c.RestrictedUntil, &c.Outcome)
+	err := row.Scan(&c.GroupID, &c.UserID, &c.UpdateID, &c.MessageID, &c.Answer, &c.ExpiresAt, &c.RestrictedUntil, &c.Outcome, &c.ReentryMinutes)
 	return c, err
 }
 
@@ -34,12 +34,13 @@ func (s dashboardStore) dueCaptchas(ctx context.Context) ([]welcomeCaptcha, erro
 
 func (s dashboardStore) saveCaptcha(ctx context.Context, c welcomeCaptcha) error {
 	_, err := s.db.Exec(ctx, `
-		INSERT INTO macunaima_welcome_captchas (group_id, user_id, update_id, answer, expires_at, restricted_until)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO macunaima_welcome_captchas (group_id, user_id, update_id, answer, expires_at, restricted_until, reentry_minutes)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (group_id, user_id) DO UPDATE
 		SET update_id = EXCLUDED.update_id, answer = EXCLUDED.answer, expires_at = EXCLUDED.expires_at,
-		    restricted_until = EXCLUDED.restricted_until, message_id = 0, outcome = '', retry_at = '-infinity'`,
-		c.GroupID, c.UserID, c.UpdateID, c.Answer, c.ExpiresAt, c.RestrictedUntil)
+		    restricted_until = EXCLUDED.restricted_until, reentry_minutes = EXCLUDED.reentry_minutes,
+		    message_id = 0, outcome = '', retry_at = '-infinity'`,
+		c.GroupID, c.UserID, c.UpdateID, c.Answer, c.ExpiresAt, c.RestrictedUntil, c.ReentryMinutes)
 	return err
 }
 

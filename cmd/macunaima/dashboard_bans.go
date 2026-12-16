@@ -9,12 +9,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const banEndLayout = "2006-01-02T15:04"
+
 type dashboardBan struct {
 	GroupID, UserID int64
 	GroupTitle      string
 	Reason          string
 	Until           *time.Time
 	Global          bool
+}
+
+func (b dashboardBan) EndInput() string {
+	if b.Until == nil {
+		return ""
+	}
+	return b.Until.UTC().Format(banEndLayout)
 }
 
 type dashboardBanSync struct {
@@ -67,12 +76,25 @@ func (d dashboard) changeBan(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var title string
+	var title, detail string
+	var until int64
 	switch action {
 	case "revoke":
 		title = "Revogação de banimento solicitada"
 	case "global", "local":
 		title = "Banimento alterado para " + action
+	case "permanent":
+		title = "Banimento tornado permanente"
+	case "end":
+		end, err := time.Parse(banEndLayout, r.PostForm.Get("until"))
+		duration := time.Until(end)
+		if err != nil || duration < minBanSyncLead || duration > maxPunishmentMinutes*time.Minute {
+			d.showBans(w, r, http.StatusBadRequest, "Informe uma data e hora em UTC entre 45 segundos e 365 dias no futuro.")
+			return
+		}
+		until = end.Unix()
+		title = "Término do banimento alterado"
+		detail = " · Novo término em " + end.Format("02/01/2006 às 15:04") + " UTC"
 	default:
 		http.Error(w, "Ação inválida.", http.StatusBadRequest)
 		return
@@ -85,22 +107,26 @@ func (d dashboard) changeBan(w http.ResponseWriter, r *http.Request) {
 		return conn.QueryRow(ctx, `
 			WITH revoked AS (
 				DELETE FROM macunaima_bans
-				WHERE group_id = $1 AND user_id = $2 AND $3::boolean
+				WHERE group_id = $1 AND user_id = $2 AND $3::text = 'revoke'
 				  AND (until_date = 0 OR until_date > extract(epoch FROM now()))
 				RETURNING group_id
-			), changed_scope AS (
-				UPDATE macunaima_bans SET is_global = $4
-				WHERE group_id = $1 AND user_id = $2 AND NOT $3 AND is_global <> $4
+			), updated AS (
+				UPDATE macunaima_bans
+				SET is_global = CASE WHEN $3 IN ('local', 'global') THEN $3 = 'global' ELSE is_global END,
+				    until_date = CASE WHEN $3 IN ('end', 'permanent') THEN $4::bigint ELSE until_date END
+				WHERE group_id = $1 AND user_id = $2
+				  AND (($3 IN ('local', 'global') AND is_global <> ($3 = 'global'))
+				    OR ($3 IN ('end', 'permanent') AND until_date <> $4))
 				  AND (until_date = 0 OR until_date > extract(epoch FROM now()))
 				RETURNING group_id
 			), changed AS (
-				SELECT group_id FROM revoked UNION ALL SELECT group_id FROM changed_scope
+				SELECT group_id FROM revoked UNION ALL SELECT group_id FROM updated
 			), audited AS (
 				INSERT INTO macunaima_group_events (group_id, kind, detail, channel_id)
-				SELECT g.id, $5, 'Usuário ' || $2::text, g.log_channel_id
+				SELECT g.id, $5, 'Usuário ' || $2::text || $6::text, g.log_channel_id
 				FROM changed c JOIN macunaima_groups g ON g.id = c.group_id
 			)
-			SELECT EXISTS (SELECT 1 FROM changed)`, groupID, userID, action == "revoke", action == "global", title).Scan(&ok)
+			SELECT EXISTS (SELECT 1 FROM changed)`, groupID, userID, action, until, title, detail).Scan(&ok)
 	})
 	if err != nil {
 		d.showBans(w, r, http.StatusServiceUnavailable, "Não foi possível alterar o banimento. Tente novamente.")

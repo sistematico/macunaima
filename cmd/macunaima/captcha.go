@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"html"
 	"log"
-	"math/rand/v2"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,10 +16,7 @@ import (
 )
 
 const (
-	captchaTimeout = 5 * time.Minute
-	// A restrição termina no Telegram mesmo se o bot ficar indisponível.
-	captchaRestriction  = 2 * captchaTimeout
-	captchaReentryDelay = time.Minute
+	captchaJoinUpdateMaxAge = 5 * time.Minute
 
 	captchaApproved = "Captcha aprovado"
 	captchaRejected = "Captcha reprovado"
@@ -45,6 +41,7 @@ type telegramCallback struct {
 type welcomeCaptcha struct {
 	GroupID, UserID, UpdateID, MessageID, RestrictedUntil int64
 	Answer                                                int
+	ReentryMinutes                                        int
 	ExpiresAt                                             time.Time
 	Outcome                                               string
 }
@@ -56,22 +53,14 @@ func (update telegramMemberUpdate) isNewMember(botID int64, now time.Time) bool 
 	return update.Chat.Type == "supergroup" && update.Chat.ID < 0 &&
 		user.ID > 0 && user.ID != botID && !user.IsBot &&
 		wasAbsent && update.New.Status == "member" &&
-		time.Unix(update.Date, 0).After(now.Add(-captchaTimeout))
+		time.Unix(update.Date, 0).After(now.Add(-captchaJoinUpdateMaxAge))
 }
 
-func captchaChallenge() (question string, answer int, choices []int) {
-	a, b := rand.IntN(9)+1, rand.IntN(9)+1
-	answer = a + b
-	var wrong []int
-	for candidate := max(1, answer-6); candidate <= answer+6; candidate++ {
-		if candidate != answer {
-			wrong = append(wrong, candidate)
-		}
+func captchaMinutes(minutes int) string {
+	if minutes == 1 {
+		return "1 minuto"
 	}
-	rand.Shuffle(len(wrong), func(i, j int) { wrong[i], wrong[j] = wrong[j], wrong[i] })
-	choices = []int{answer, wrong[0], wrong[1], wrong[2]}
-	rand.Shuffle(len(choices), func(i, j int) { choices[i], choices[j] = choices[j], choices[i] })
-	return fmt.Sprintf("Quanto é %d + %d?", a, b), answer, choices
+	return fmt.Sprintf("%d minutos", minutes)
 }
 
 func (m moderator) startCaptcha(ctx context.Context, updateID int64, update telegramMemberUpdate) bool {
@@ -106,10 +95,17 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 	}
 
 	now := time.Now()
-	question, answer, choices := captchaChallenge()
+	timeout := time.Duration(group.Captcha.TimeoutMinutes) * time.Minute
+	question, answer, options := group.Captcha.challenge()
+	if len(options) == 0 {
+		m.record(ctx, group, 0, "Falha ao iniciar captcha", "Confira as perguntas personalizadas no painel.")
+		return true
+	}
 	challenge := welcomeCaptcha{
 		GroupID: group.ID, UserID: user.ID, UpdateID: updateID,
-		Answer: answer, ExpiresAt: now.Add(captchaTimeout), RestrictedUntil: now.Add(captchaRestriction).Unix(),
+		Answer: answer, ExpiresAt: now.Add(timeout), ReentryMinutes: group.Captcha.ReentryMinutes,
+		// O prazo extra dá ao bot tempo para concluir o desafio. O Telegram libera a restrição ao fim dele.
+		RestrictedUntil: now.Add(2 * timeout).Unix(),
 	}
 	if err := m.store.saveCaptcha(ctx, challenge); err != nil {
 		log.Printf("grupo=%d falha ao gravar captcha", group.ID)
@@ -117,7 +113,7 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 	}
 	m.deleteCaptchaPrompt(ctx, previous)
 
-	messageID, err := m.publishCaptcha(ctx, challenge, user.FirstName, question, choices)
+	messageID, err := m.publishCaptcha(ctx, challenge, user.FirstName, question, options, group.Captcha)
 	if err != nil {
 		m.record(ctx, group, 0, "Falha ao iniciar captcha", fmt.Sprintf("Usuário %d: %s", user.ID, err))
 		// O próximo ciclo libera a restrição se a publicação não for confirmada.
@@ -133,7 +129,7 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 	return true
 }
 
-func (m moderator) publishCaptcha(ctx context.Context, challenge welcomeCaptcha, name, question string, choices []int) (int64, error) {
+func (m moderator) publishCaptcha(ctx context.Context, challenge welcomeCaptcha, name, question string, options []captchaOption, settings captchaSettings) (int64, error) {
 	if err := m.setCaptchaRestriction(ctx, challenge, true); err != nil {
 		return 0, err
 	}
@@ -141,21 +137,29 @@ func (m moderator) publishCaptcha(ctx context.Context, challenge welcomeCaptcha,
 		Text string `json:"text"`
 		Data string `json:"callback_data"`
 	}
-	buttons := make([]button, 0, len(choices))
-	for _, choice := range choices {
-		buttons = append(buttons, button{strconv.Itoa(choice), fmt.Sprintf("captcha:%d:%d", challenge.UserID, choice)})
+	var rows [][]button
+	rowSize := len(options)
+	if settings.Mode == captchaCustom {
+		rowSize = 1
+	}
+	for i, option := range options {
+		if i%rowSize == 0 {
+			rows = append(rows, make([]button, 0, rowSize))
+		}
+		last := len(rows) - 1
+		rows[last] = append(rows[last], button{option.Label, fmt.Sprintf("captcha:%d:%d", challenge.UserID, option.Value)})
 	}
 	keyboard, err := json.Marshal(struct {
 		Rows [][]button `json:"inline_keyboard"`
-	}{Rows: [][]button{buttons}})
+	}{Rows: rows})
 	if err != nil {
 		return 0, err
 	}
 	params := chatParams(challenge.GroupID)
 	params.Set("parse_mode", "HTML")
 	params.Set("reply_markup", string(keyboard))
-	body := fmt.Sprintf("Olá, <a href=\"tg://user?id=%d\">%s</a>! Resolva o captcha para participar.\n\n<b>%s</b>\n\nVocê tem %d minutos para responder. Uma resposta errada ou fora do prazo resulta na remoção do grupo.",
-		challenge.UserID, html.EscapeString(name), question, int(captchaTimeout/time.Minute))
+	body := fmt.Sprintf("Olá, <a href=\"tg://user?id=%d\">%s</a>! Resolva o captcha para participar.\n\n<b>%s</b>\n\nVocê tem %s para responder. Se errar ou deixar o prazo terminar, você será removido do grupo e poderá voltar após %s.",
+		challenge.UserID, html.EscapeString(name), html.EscapeString(question), captchaMinutes(settings.TimeoutMinutes), captchaMinutes(challenge.ReentryMinutes))
 	return m.postMessage(ctx, params, body)
 }
 
@@ -195,7 +199,7 @@ func (m moderator) answerCaptcha(ctx context.Context, query telegramCallback) {
 		return
 	}
 
-	response := "Resposta incorreta. Você poderá entrar novamente em um minuto após a remoção."
+	response := fmt.Sprintf("Resposta incorreta. Você poderá entrar novamente %s após a remoção.", captchaMinutes(challenge.ReentryMinutes))
 	challenge.Outcome = captchaRejected
 	switch {
 	case !group.CaptchaEnabled || group.LogChannelID == 0:
@@ -295,7 +299,8 @@ func (m moderator) applyCaptchaOutcome(ctx context.Context, challenge welcomeCap
 		return err == nil, err
 	}
 	params := captchaMemberParams(challenge)
-	params.Set("until_date", strconv.FormatInt(time.Now().Add(captchaReentryDelay).Unix(), 10))
+	reentryDelay := time.Duration(challenge.ReentryMinutes) * time.Minute
+	params.Set("until_date", strconv.FormatInt(time.Now().Add(reentryDelay).Unix(), 10))
 	var applied bool
 	if err := m.telegram.post(ctx, m.client, m.token, "banChatMember", params, &applied); err != nil {
 		return false, err

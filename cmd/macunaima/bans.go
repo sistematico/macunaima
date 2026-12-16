@@ -12,7 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const noBan int64 = -1
+const (
+	noBan          int64 = -1
+	minBanSyncLead       = 45 * time.Second
+)
 
 func (m moderator) withBanUser(ctx context.Context, userID int64, run func(*pgxpool.Conn) error) error {
 	conn, err := m.store.db.Acquire(ctx)
@@ -176,7 +179,7 @@ func (m moderator) syncBan(ctx context.Context, conn *pgxpool.Conn, groupID, use
 	var audit string
 	if !member.isAdmin() {
 		switch {
-		case target != current && target > 0 && target-now < 45:
+		case target != current && target > 0 && target-now < int64(minBanSyncLead/time.Second):
 			// O Telegram interpreta um prazo abaixo de 30 segundos como permanente.
 			_, err := conn.Exec(ctx, `
 				INSERT INTO macunaima_ban_sync (group_id, user_id, retry_at)

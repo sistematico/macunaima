@@ -186,11 +186,17 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	update.Set("log_channel_id", "-303")
 	update.Set("nudity", "on")
 	update.Set("media_debug", "on")
+	update.Set("captcha_timeout_minutes", "12")
+	update.Set("captcha_choices", "6")
+	update.Set("captcha_reentry_minutes", "90")
 	for range 2 {
 		response := do("POST", "/groups/-101", update, true)
 		if body := response.Body.String(); response.Code != 200 ||
 			!strings.Contains(body, "Preferências salvas.") ||
 			!strings.Contains(body, `name="media_debug" checked`) ||
+			!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="30" value="12"`) ||
+			!strings.Contains(body, `name="captcha_choices" min="2" max="6" value="6"`) ||
+			!strings.Contains(body, `name="captcha_reentry_minutes" min="1" max="1440" value="90"`) ||
 			!strings.Contains(body, `href="/macunaima/groups/-101/logs"`) ||
 			strings.Contains(body, "Preferências atualizadas") {
 			t.Fatalf("salvar preferências: %d %s", response.Code, body)
@@ -205,6 +211,9 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	other := do("GET", "/groups/-202", nil, false)
 	if body := other.Body.String(); other.Code != 200 ||
 		!strings.Contains(body, `value="3"`) ||
+		!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="30" value="5"`) ||
+		!strings.Contains(body, `name="captcha_choices" min="2" max="6" value="4"`) ||
+		!strings.Contains(body, `name="captcha_reentry_minutes" min="1" max="1440" value="1"`) ||
 		!strings.Contains(body, `value="" maxlength="20" pattern="-[0-9]+" placeholder="-1003828517680"`) ||
 		strings.Contains(body, `name="media_debug" checked`) ||
 		strings.Contains(body, "Preferências atualizadas") {
@@ -422,6 +431,81 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	events, err = panel.store.events(ctx, -101, 0)
 	if err != nil || len(events) == 0 || events[0].Kind != "settings" || events[0].ChannelID != defaultLogChannelID {
 		t.Fatalf("alteração fora da fila do canal padrão: %v, %v", events, err)
+	}
+
+	for _, field := range []struct{ name, value, message string }{
+		{"captcha_timeout_minutes", "0", "prazo de 1 a 30 minutos"},
+		{"captcha_choices", "inválido", "entre 2 e 6 alternativas"},
+		{"captcha_reentry_minutes", "1441", "tempo de espera de 1 a 1440 minutos"},
+	} {
+		previous := update.Get(field.name)
+		update.Set(field.name, field.value)
+		response := do("POST", "/groups/-101", update, true)
+		update.Set(field.name, previous)
+		if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), field.message) {
+			t.Fatalf("preferência inválida %s: HTTP %d, %s", field.name, response.Code, response.Body)
+		}
+	}
+	group, err = panel.store.settings(ctx, -101)
+	if err != nil || group.Captcha.TimeoutMinutes != 12 || group.Captcha.Choices != 6 || group.Captcha.ReentryMinutes != 90 {
+		t.Fatalf("preferências do captcha após edição inválida: %+v, %v", group.Captcha, err)
+	}
+
+	update.Set("captcha_choices", "3")
+	update.Set("captcha_mode", "custom")
+	update.Set("captcha_questions_present", "1")
+	update["captcha_question"] = []string{"Qual é a capital do Brasil?", "Quanto é 1 & 1?"}
+	update["captcha_correct"] = []string{" Brasília\r\nBrasília (DF)", "2"}
+	update["captcha_wrong"] = []string{"Goiânia\nSão Paulo", "1\n3"}
+	response = do("POST", "/groups/-101", update, true)
+	if body := response.Body.String(); response.Code != http.StatusOK ||
+		!strings.Contains(body, `value="custom" selected`) || !strings.Contains(body, "Brasília (DF)") ||
+		!strings.Contains(body, "Quanto é 1 &amp; 1?") {
+		t.Fatalf("salvar perguntas do captcha: HTTP %d, %s", response.Code, body)
+	}
+
+	before := do("GET", "/groups/-101", nil, false)
+	if body := before.Body.String(); before.Code != http.StatusOK ||
+		!strings.Contains(body, `src="/macunaima/static/captcha.js"`) || !strings.Contains(body, "Qual é a capital do Brasil?") {
+		t.Fatalf("reabrir editor do captcha: HTTP %d, %s", before.Code, body)
+	}
+	if asset := do("GET", "/static/captcha.js", nil, false); asset.Code != http.StatusOK {
+		t.Fatalf("JavaScript do editor sob o prefixo: HTTP %d", asset.Code)
+	}
+	otherGroup, err = panel.store.settings(ctx, -202)
+	if err != nil || otherGroup.Captcha.Mode != captchaMath || len(otherGroup.Captcha.Questions) != 0 {
+		t.Fatalf("perguntas do captcha vazaram para outro grupo: %+v, %v", otherGroup.Captcha, err)
+	}
+
+	update["captcha_wrong"][0] = "brasília\nSão Paulo"
+	response = do("POST", "/groups/-101", update, true)
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "Use alternativas diferentes") {
+		t.Fatalf("alternativa duplicada: HTTP %d, %s", response.Code, response.Body)
+	}
+	update["captcha_wrong"][0] = "Goiânia"
+	response = do("POST", "/groups/-101", update, true)
+	if response.Code != http.StatusUnprocessableEntity || !strings.Contains(response.Body.String(), "Informe de 2 a 12") {
+		t.Fatalf("alternativas insuficientes: HTTP %d, %s", response.Code, response.Body)
+	}
+	group, err = panel.store.settings(ctx, -101)
+	if err != nil || group.Captcha.Mode != captchaCustom || len(group.Captcha.Questions) != 2 ||
+		len(group.Captcha.Questions[0].Correct) != 2 || group.Captcha.Questions[0].Correct[0] != "Brasília" ||
+		len(group.Captcha.Questions[0].Wrong) != 2 {
+		t.Fatalf("perguntas persistidas após edição inválida: %+v, %v", group.Captcha, err)
+	}
+
+	update.Set("captcha_mode", "code")
+	update.Set("captcha_question", "Qual é o idioma do grupo?")
+	update.Set("captcha_correct", "Português")
+	update.Set("captcha_wrong", "Inglês\nFrancês")
+	response = do("POST", "/groups/-101", update, false)
+	if response.Code != http.StatusSeeOther {
+		t.Fatalf("editar e remover perguntas sem HTMX: HTTP %d, %s", response.Code, response.Body)
+	}
+	group, err = panel.store.settings(ctx, -101)
+	if err != nil || group.Captcha.Mode != captchaCode || len(group.Captcha.Questions) != 1 ||
+		group.Captcha.Questions[0].Prompt != "Qual é o idioma do grupo?" || group.Captcha.Questions[0].Correct[0] != "Português" {
+		t.Fatalf("perguntas após edição e remoção: %+v, %v", group.Captcha, err)
 	}
 }
 

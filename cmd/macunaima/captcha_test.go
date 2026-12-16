@@ -32,6 +32,10 @@ func TestWelcomeCaptcha(t *testing.T) {
 	var callbackText string
 	var rejectRelease bool
 	var status = "member"
+	timeoutMinutes, choiceCount, reentryMinutes := 5, 4, 1
+	wantBanMinutes := 1
+	mode := captchaMath
+	var customAnswer, codeAnswer int
 	service := moderator{store: store, bot: telegramBot{ID: 123}}
 	service.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
 		if err := r.ParseForm(); err != nil {
@@ -60,7 +64,8 @@ func TestWelcomeCaptcha(t *testing.T) {
 				released++
 			} else {
 				date, err := strconv.ParseInt(r.Form.Get("until_date"), 10, 64)
-				if err != nil || time.Until(time.Unix(date, 0)) < captchaTimeout {
+				want := time.Duration(2*timeoutMinutes) * time.Minute
+				if remaining := time.Until(time.Unix(date, 0)); err != nil || remaining < want-5*time.Second || remaining > want {
 					t.Fatalf("prazo da restrição inválido: %d", date)
 				}
 				status, until = "restricted", date
@@ -73,13 +78,56 @@ func TestWelcomeCaptcha(t *testing.T) {
 				} `json:"inline_keyboard"`
 			}
 			if status != "restricted" || !strings.Contains(r.Form.Get("text"), "Ana &amp; Leo") ||
-				json.Unmarshal([]byte(r.Form.Get("reply_markup")), &keyboard) != nil ||
-				len(keyboard.Rows) != 1 || len(keyboard.Rows[0]) != 4 {
+				!strings.Contains(r.Form.Get("text"), "Você tem "+captchaMinutes(timeoutMinutes)) ||
+				!strings.Contains(r.Form.Get("text"), "voltar após "+captchaMinutes(reentryMinutes)) ||
+				json.Unmarshal([]byte(r.Form.Get("reply_markup")), &keyboard) != nil {
 				t.Fatalf("mensagem de boas-vindas inesperada: %v", r.Form)
 			}
+			if mode == captchaCustom {
+				if len(keyboard.Rows) != choiceCount || !strings.Contains(r.Form.Get("text"), "Qual &lt;cidade&gt; &amp; capital?") {
+					t.Fatalf("pergunta personalizada inesperada: %v", r.Form)
+				}
+				customAnswer = -1
+				for i, row := range keyboard.Rows {
+					if len(row) != 1 || row[0].Data != fmt.Sprintf("captcha:%d:%d", userID, i) {
+						t.Fatalf("alternativa personalizada inesperada: %+v", row)
+					}
+					switch row[0].Text {
+					case "Brasília", "Brasília (DF)":
+						if customAnswer != -1 {
+							t.Fatal("desafio publicou mais de uma resposta correta")
+						}
+						customAnswer = i
+					case "Goiânia":
+					default:
+						t.Fatalf("alternativa personalizada inesperada: %+v", row)
+					}
+				}
+				if customAnswer == -1 {
+					t.Fatal("desafio sem resposta correta")
+				}
+				result = fmt.Sprintf(`{"message_id":%d}`, promptID)
+				break
+			}
+			if len(keyboard.Rows) != 1 || len(keyboard.Rows[0]) != choiceCount {
+				t.Fatalf("teclado numérico inesperado: %+v", keyboard)
+			}
+			seen := make(map[string]bool)
 			for _, button := range keyboard.Rows[0] {
-				if button.Data != fmt.Sprintf("captcha:%d:%s", userID, button.Text) {
+				if seen[button.Text] || button.Data != fmt.Sprintf("captcha:%d:%s", userID, button.Text) {
 					t.Fatalf("botão inesperado: %+v", button)
+				}
+				seen[button.Text] = true
+			}
+			if mode == captchaCode {
+				codeAnswer = 0
+				for code := range seen {
+					if strings.Contains(r.Form.Get("text"), "código "+code+"?") {
+						codeAnswer, _ = strconv.Atoi(code)
+					}
+				}
+				if codeAnswer < 1000 || codeAnswer > 9999 {
+					t.Fatalf("código não consta entre as alternativas: %v", r.Form)
 				}
 			}
 			result = fmt.Sprintf(`{"message_id":%d}`, promptID)
@@ -90,8 +138,9 @@ func TestWelcomeCaptcha(t *testing.T) {
 			deleted++
 		case "banChatMember":
 			date, err := strconv.ParseInt(r.Form.Get("until_date"), 10, 64)
-			if err != nil || time.Until(time.Unix(date, 0)) < 30*time.Second {
-				t.Fatalf("banimento deveria ser temporário: %v", r.Form)
+			want := time.Duration(wantBanMinutes) * time.Minute
+			if remaining := time.Until(time.Unix(date, 0)); err != nil || remaining < want-5*time.Second || remaining > want {
+				t.Fatalf("prazo de banimento deveria ser de %d minutos: %v", wantBanMinutes, r.Form)
 			}
 			status = "kicked"
 			banned++
@@ -125,6 +174,11 @@ func TestWelcomeCaptcha(t *testing.T) {
 		if err != nil || challenge.MessageID != promptID || status != "restricted" {
 			t.Fatalf("captcha não publicado: %+v, %v", challenge, err)
 		}
+		want := time.Duration(timeoutMinutes) * time.Minute
+		if remaining := time.Until(challenge.ExpiresAt); remaining < want-5*time.Second || remaining > want ||
+			challenge.ReentryMinutes != reentryMinutes {
+			t.Fatalf("captcha publicado com prazos inesperados: %+v", challenge)
+		}
 		return challenge
 	}
 	challenge := start(2)
@@ -157,13 +211,27 @@ func TestWelcomeCaptcha(t *testing.T) {
 		t.Fatalf("captcha concluído permaneceu pendente: %v", err)
 	}
 
+	setPreferences := func(timeout, choices, reentry int) {
+		t.Helper()
+		if _, err := db.Exec(ctx, `
+			UPDATE macunaima_groups
+			SET captcha_timeout_minutes = $2, captcha_choices = $3, captcha_reentry_minutes = $4
+			WHERE id = $1`, groupID, timeout, choices, reentry); err != nil {
+			t.Fatal(err)
+		}
+		timeoutMinutes, choiceCount, reentryMinutes = timeout, choices, reentry
+	}
+	setPreferences(12, 6, 15)
 	challenge = start(3)
+	setPreferences(1, 2, 7)
+	wantBanMinutes = 15
 	click(join.Chat, userID, promptID, challenge.Answer+1)
-	if banned != 1 || deleted != 2 {
-		t.Fatal("resposta incorreta não removeu o membro")
+	if banned != 1 || deleted != 2 || !strings.Contains(callbackText, "15 minutos") {
+		t.Fatalf("resposta incorreta não aplicou o tempo de espera original: %q", callbackText)
 	}
 
 	start(4)
+	wantBanMinutes = 7
 	if _, err := db.Exec(ctx, `UPDATE macunaima_welcome_captchas SET expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +272,64 @@ func TestWelcomeCaptcha(t *testing.T) {
 	service.sweepCaptchas(ctx)
 	if released != 3 || deleted != 6 || banned != 2 {
 		t.Fatal("desativar o captcha não liberou o membro pendente")
+	}
+
+	mode = captchaCustom
+	if _, err := db.Exec(ctx, `
+		UPDATE macunaima_groups SET captcha_enabled = true, captcha_mode = 'custom', captcha_questions =
+		  '[{"prompt":"Qual <cidade> & capital?","correct":["Brasília","Brasília (DF)"],"wrong":["Goiânia"]}]'
+		WHERE id = $1`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	challenge = start(8)
+	if challenge.Answer != customAnswer {
+		t.Fatalf("resposta persistida %d difere do botão correto %d", challenge.Answer, customAnswer)
+	}
+	if _, err := db.Exec(ctx, `UPDATE macunaima_groups
+		SET captcha_mode = 'code', captcha_questions = '[]' WHERE id = $1`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	click(join.Chat, userID, promptID, customAnswer)
+	if released != 4 || deleted != 7 || !strings.Contains(callbackText, "correta") {
+		t.Fatalf("alterar as perguntas afetou o desafio pendente: %q", callbackText)
+	}
+
+	mode = captchaCode
+	challenge = start(9)
+	if challenge.Answer != codeAnswer {
+		t.Fatalf("resposta persistida %d difere do código publicado %d", challenge.Answer, codeAnswer)
+	}
+	click(join.Chat, userID, promptID, codeAnswer)
+	if released != 5 || deleted != 8 || !strings.Contains(callbackText, "correta") {
+		t.Fatalf("código correto não liberou o membro: %q", callbackText)
+	}
+}
+
+func TestCaptchaSettingsMigration(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `
+		ALTER TABLE macunaima_groups DROP COLUMN captcha_timeout_minutes, DROP COLUMN captcha_choices,
+			DROP COLUMN captcha_reentry_minutes, DROP COLUMN captcha_mode, DROP COLUMN captcha_questions;
+		ALTER TABLE macunaima_welcome_captchas DROP COLUMN reentry_minutes;
+		INSERT INTO macunaima_groups (id, title, captcha_enabled) VALUES (-101, 'Grupo Rio', true);
+		INSERT INTO macunaima_welcome_captchas
+			(group_id, user_id, update_id, message_id, answer, expires_at, restricted_until)
+		VALUES (-101, 456, 1, 77, 9, '2030-01-01 00:00:00Z', 1893456300);`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, dashboardSchema); err != nil {
+		t.Fatal(err)
+	}
+	store := dashboardStore{db: db}
+	group, err := store.settings(ctx, -101)
+	if err != nil || !group.CaptchaEnabled || group.Captcha.TimeoutMinutes != 5 || group.Captcha.Choices != 4 ||
+		group.Captcha.ReentryMinutes != 1 || group.Captcha.Mode != captchaMath || len(group.Captcha.Questions) != 0 {
+		t.Fatalf("configuração anterior não preservada: %+v, %v", group, err)
+	}
+	challenge, err := store.captcha(ctx, -101, 456)
+	if err != nil || challenge.MessageID != 77 || challenge.Answer != 9 || challenge.ReentryMinutes != 1 ||
+		challenge.ExpiresAt.Unix() != 1893456000 || challenge.RestrictedUntil != 1893456300 {
+		t.Fatalf("desafio anterior não preservado: %+v, %v", challenge, err)
 	}
 }

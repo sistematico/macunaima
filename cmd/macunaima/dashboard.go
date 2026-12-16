@@ -28,6 +28,10 @@ var dashboardFiles embed.FS
 
 var dashboardTemplates = template.Must(template.New("").Funcs(template.FuncMap{
 	"auditTitle": auditTitle,
+	"joinLines":  func(lines []string) string { return strings.Join(lines, "\n") },
+	"maxCaptchaQuestions": func() int {
+		return maxCaptchaQuestions
+	},
 	"punishmentField": func(name, label string, value punishment) dashboardPunishmentField {
 		return dashboardPunishmentField{Name: name, Label: label, punishment: value}
 	},
@@ -134,6 +138,7 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("GET /bans", d.bans)
 	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
+	mux.HandleFunc("GET /static/captcha.js", dashboardAsset("dashboard/static/captcha.js"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
 	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("dashboard/static/macunaima-640x360.jpg"))
 
@@ -152,7 +157,11 @@ func (d dashboard) handler(username, password string) http.Handler {
 		}
 
 		if r.Method == http.MethodPost {
-			r.Body = http.MaxBytesReader(w, r.Body, 4096)
+			limit := int64(4096)
+			if strings.HasPrefix(r.URL.Path, "/groups/") {
+				limit = 128 << 10
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			if err := r.ParseForm(); err != nil {
 				http.Error(w, "Formulário inválido.", http.StatusBadRequest)
 				return
@@ -343,7 +352,10 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		view.ChannelInput = strings.TrimSpace(r.PostForm.Get("log_channel_id"))
 		settings.SpamPunishment = readPunishment(r.PostForm, "spam", group.SpamPunishment)
 		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
-		view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
+		settings.Captcha, view.Error = readCaptchaSettings(r.PostForm, group.Captcha)
+		if view.Error == "" {
+			view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
+		}
 		if view.Error == "" && (settings.CaptchaEnabled || settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
 			settings.NudityEnabled && settings.NudityPunishment.Action > deleteMessage) {
 			view.Error = d.validateMemberPunishments(r.Context(), group.ID, settings.CaptchaEnabled)
@@ -410,9 +422,64 @@ func readPunishment(form url.Values, name string, previous punishment) punishmen
 	return punishment{Action: selected, Minutes: quantity * multiplier, Unit: unit}
 }
 
+func readCaptchaSettings(form url.Values, settings captchaSettings) (captchaSettings, string) {
+	for _, field := range []struct {
+		name  string
+		value *int
+	}{
+		{"captcha_timeout_minutes", &settings.TimeoutMinutes},
+		{"captcha_choices", &settings.Choices},
+		{"captcha_reentry_minutes", &settings.ReentryMinutes},
+	} {
+		if form.Has(field.name) {
+			*field.value, _ = strconv.Atoi(form.Get(field.name))
+		}
+	}
+	if form.Has("captcha_mode") {
+		settings.Mode = form.Get("captcha_mode")
+	}
+	if !form.Has("captcha_questions_present") {
+		return settings, ""
+	}
+	prompts := form["captcha_question"]
+	correct := form["captcha_correct"]
+	wrong := form["captcha_wrong"]
+	if len(prompts) != len(correct) || len(prompts) != len(wrong) {
+		return settings, "Confira os campos das perguntas do captcha."
+	}
+	settings.Questions = nil
+	for i, prompt := range prompts[:min(len(prompts), maxCaptchaQuestions)] {
+		question := captchaQuestion{
+			Prompt:  strings.TrimSpace(prompt),
+			Correct: captchaAnswerLines(correct[i]),
+			Wrong:   captchaAnswerLines(wrong[i]),
+		}
+		if question.Prompt != "" || len(question.Correct) != 0 || len(question.Wrong) != 0 {
+			settings.Questions = append(settings.Questions, question)
+		}
+	}
+	if len(prompts) > maxCaptchaQuestions {
+		return settings, fmt.Sprintf("Cadastre até %d perguntas para o captcha.", maxCaptchaQuestions)
+	}
+	return settings, ""
+}
+
+func captchaAnswerLines(input string) []string {
+	var answers []string
+	for line := range strings.SplitSeq(input, "\n") {
+		if value := strings.TrimSpace(line); value != "" {
+			answers = append(answers, value)
+		}
+	}
+	return answers
+}
+
 func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {
 	if settings.WarningLimit < 1 || settings.WarningLimit > 10 {
 		return "O limite de avisos deve ficar entre 1 e 10."
+	}
+	if problem := settings.Captcha.validate(); problem != "" {
+		return problem
 	}
 	for _, rule := range []struct {
 		label string

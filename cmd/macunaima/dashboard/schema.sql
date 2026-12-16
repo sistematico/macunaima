@@ -74,6 +74,18 @@ CREATE TABLE IF NOT EXISTS macunaima_welcome_captchas (
 );
 
 ALTER TABLE macunaima_groups
+    ADD COLUMN IF NOT EXISTS captcha_timeout_minutes integer NOT NULL DEFAULT 5 CHECK (captcha_timeout_minutes BETWEEN 1 AND 30),
+    ADD COLUMN IF NOT EXISTS captcha_choices integer NOT NULL DEFAULT 4 CHECK (captcha_choices BETWEEN 2 AND 6),
+    ADD COLUMN IF NOT EXISTS captcha_reentry_minutes integer NOT NULL DEFAULT 1 CHECK (captcha_reentry_minutes BETWEEN 1 AND 1440),
+    ADD COLUMN IF NOT EXISTS captcha_mode text NOT NULL DEFAULT 'math' CHECK (captcha_mode IN ('math', 'code', 'custom')),
+    ADD COLUMN IF NOT EXISTS captcha_questions jsonb NOT NULL DEFAULT '[]' CHECK (
+        jsonb_typeof(captcha_questions) = 'array' AND jsonb_array_length(captcha_questions) <= 10
+    );
+
+ALTER TABLE macunaima_welcome_captchas
+    ADD COLUMN IF NOT EXISTS reentry_minutes integer NOT NULL DEFAULT 1 CHECK (reentry_minutes BETWEEN 1 AND 1440);
+
+ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS spam_duration_unit text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS nudity_duration_unit text NOT NULL DEFAULT '';
 

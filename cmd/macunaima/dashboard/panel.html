@@ -7,6 +7,7 @@
   <title>{{if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
   <link rel="stylesheet" href="{{.BasePath}}/static/panel.css">
   <script src="{{.BasePath}}/static/htmx-4.0.2.min.js" defer></script>
+  {{if .Group.ID}}<script src="{{.BasePath}}/static/captcha.js" defer></script>{{end}}
 </head>
 <body>
 <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -183,7 +184,11 @@
             <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="{{.DefaultChannelID}}" aria-describedby="log-channel-hint">
             <small id="log-channel-hint">Deixe em branco para usar o canal padrão <code>{{.DefaultChannelID}}</code>. O bot precisa de permissão para publicar no canal.</small>
           </div>
-          <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros têm 5 minutos para resolver uma soma antes de poder enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
+          <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros precisam passar pelo desafio antes de enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
+          {{template "captcha-editor" .Group.Captcha}}
+          <label class="setting"><strong>Prazo para responder (minutos)</strong><input class="number" type="number" name="captcha_timeout_minutes" min="1" max="30" value="{{.Group.Captcha.TimeoutMinutes}}" required></label>
+          <label class="setting"><strong>Número de alternativas</strong><input class="number" type="number" name="captcha_choices" min="2" max="6" value="{{.Group.Captcha.Choices}}" required></label>
+          <label class="setting"><span><strong>Espera para voltar ao grupo (minutos)</strong><small>Após uma resposta errada ou o fim do prazo.</small></span><input class="number" type="number" name="captcha_reentry_minutes" min="1" max="1440" value="{{.Group.Captcha.ReentryMinutes}}" required></label>
           <label class="setting"><span><strong>Limite de avisos</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="number" type="number" name="warning_limit" min="1" max="10" value="{{.Group.WarningLimit}}" required></label>
         </fieldset>
         {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
@@ -197,6 +202,47 @@
   <p class="notice error" role="alert">{{.Error}}</p>
   {{end}}
 </div>
+{{end}}
+
+{{define "captcha-editor"}}
+<div class="captcha-fields">
+  <label for="captcha-mode">Tipo de captcha</label>
+  <select id="captcha-mode" name="captcha_mode">
+    <option value="math" {{if eq .Mode "math"}}selected{{end}}>Soma automática</option>
+    <option value="code" {{if eq .Mode "code"}}selected{{end}}>Código numérico</option>
+    <option value="custom" {{if eq .Mode "custom"}}selected{{end}}>Perguntas personalizadas</option>
+  </select>
+  <details class="captcha-editor" data-max-questions="{{maxCaptchaQuestions}}" {{if eq .Mode "custom"}}open{{end}}>
+    <summary>Editar perguntas e respostas</summary>
+    <p>O bot sorteia uma pergunta e mostra uma resposta correta entre as alternativas. Cadastre até {{maxCaptchaQuestions}} perguntas.</p>
+    <input type="hidden" name="captcha_questions_present" value="1">
+    <div class="captcha-questions">
+      {{range .Questions}}
+        {{template "captcha-question" .}}
+      {{else}}
+        {{template "captcha-question"}}
+      {{end}}
+    </div>
+    <template class="captcha-question-template">{{template "captcha-question"}}</template>
+    <button class="button secondary" type="button" data-add-question {{if ge (len .Questions) maxCaptchaQuestions}}disabled{{end}}>Adicionar pergunta</button>
+  </details>
+</div>
+{{end}}
+
+{{define "captcha-question"}}
+<fieldset class="captcha-question">
+  <legend>Pergunta personalizada</legend>
+  <label>Pergunta <input name="captcha_question" maxlength="180" value="{{with .}}{{.Prompt}}{{end}}"></label>
+  <div class="captcha-answers">
+    <label>Respostas corretas, uma por linha
+      <textarea name="captcha_correct" rows="3">{{with .}}{{joinLines .Correct}}{{end}}</textarea>
+    </label>
+    <label>Alternativas incorretas, uma por linha
+      <textarea name="captcha_wrong" rows="3">{{with .}}{{joinLines .Wrong}}{{end}}</textarea>
+    </label>
+  </div>
+  <button class="button secondary" type="button" data-remove-question>Remover pergunta</button>
+</fieldset>
 {{end}}
 
 {{define "punishment"}}
@@ -256,6 +302,17 @@
               {{else}}<button class="button secondary" type="submit" name="action" value="global">Tornar global</button>{{end}}
               <button class="button danger" type="submit" name="action" value="revoke">Revogar</button>
             </form>
+            <details class="ban-duration">
+              <summary>Alterar término</summary>
+              <form class="ban-actions" action="{{$.BasePath}}/bans/{{.GroupID}}/{{.UserID}}" method="post">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <label>Data e hora (UTC)
+                  <input type="datetime-local" name="until" value="{{.EndInput}}" required>
+                </label>
+                <button class="button secondary" type="submit" name="action" value="end">Salvar término</button>
+                {{if .Until}}<button class="button secondary" type="submit" name="action" value="permanent" formnovalidate>Tornar permanente</button>{{end}}
+              </form>
+            </details>
           </td>
         </tr>
         {{end}}
