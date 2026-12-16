@@ -315,16 +315,24 @@ func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, mess
 	if !m.record(ctx, group, messageID, "Tentativa de remoção", detail) {
 		return
 	}
-	params := chatParams(group.ID)
+	if err := m.deleteTelegramMessage(ctx, group.ID, messageID); err != nil {
+		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
+		return
+	}
+	m.record(ctx, group, messageID, "Mensagem removida", detail)
+}
+
+func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID int64) error {
+	params := chatParams(groupID)
 	params.Set("message_id", strconv.FormatInt(messageID, 10))
 	var deleted bool
 	if err := m.telegram.post(ctx, m.client, m.token, "deleteMessage", params, &deleted); err != nil {
-		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
-	} else if !deleted {
-		m.record(ctx, group, messageID, "Falha ao remover mensagem", "O Telegram não confirmou a remoção.")
-	} else {
-		m.record(ctx, group, messageID, "Mensagem removida", detail)
+		return err
 	}
+	if !deleted {
+		return errors.New("O Telegram não confirmou a remoção.")
+	}
+	return nil
 }
 
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {

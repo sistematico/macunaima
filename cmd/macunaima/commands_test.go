@@ -25,7 +25,7 @@ func testGroupCommands(t *testing.T, m moderator) {
 		switch method {
 		case "getChatMember":
 			switch r.Form.Get("user_id") {
-			case "456":
+			case "456", "457":
 				result = `{"status":"member"}`
 			case "789":
 				result = `{"status":"creator"}`
@@ -33,15 +33,20 @@ func testGroupCommands(t *testing.T, m moderator) {
 				t.Fatalf("membro inesperado: %v", r.Form)
 			}
 		case "banChatMember":
-			if r.Form.Get("user_id") != "456" || r.Form.Has("until_date") {
+			if user := r.Form.Get("user_id"); (user != "456" && user != "457") || r.Form.Has("until_date") {
 				t.Fatalf("banimento permanente inesperado: %v", r.Form)
 			}
-			calls = append(calls, method)
-		case "deleteMessages":
-			if r.Form.Get("message_ids") != "[43,42]" {
-				t.Fatalf("mensagens incorretas para remoção: %v", r.Form)
+			calls = append(calls, method+" "+r.Form.Get("user_id"))
+		case "deleteMessage":
+			id := r.Form.Get("message_id")
+			calls = append(calls, method+" "+id)
+			switch id {
+			case "43":
+			case "46":
+				return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+			default:
+				t.Fatalf("mensagem incorreta para remoção: %v", r.Form)
 			}
-			calls = append(calls, method)
 		case "getChatAdministrators":
 			result = `[{"status":"creator","user":{"id":789}},{"status":"administrator","user":{"id":790}},{"status":"administrator","user":{"id":123,"is_bot":true}}]`
 		case "sendMessage":
@@ -55,8 +60,13 @@ func testGroupCommands(t *testing.T, m moderator) {
 					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
 				}
 			case "-202":
-				if !strings.Contains(r.Form.Get("text"), "1 de 2 administradores") {
-					t.Fatalf("confirmação de entrega incorreta: %v", r.Form)
+				switch {
+				case strings.Contains(r.Form.Get("text"), "1 de 2 administradores"):
+					calls[len(calls)-1] += " denúncia"
+				case strings.Contains(r.Form.Get("text"), "O banimento foi confirmado, mas não consegui apagar o comando /ban"):
+					calls[len(calls)-1] += " /ban"
+				default:
+					t.Fatalf("resposta inesperada: %v", r.Form)
 				}
 			default:
 				t.Fatalf("destino inesperado: %s", chat)
@@ -76,7 +86,11 @@ func testGroupCommands(t *testing.T, m moderator) {
 	m.moderate(t.Context(), &message)
 	message.ID, message.From.ID, message.Text, message.EditDate = 44, 456, "/reportar", 0
 	m.moderate(t.Context(), &message)
-	want := []string{"banChatMember", "deleteMessages", "sendMessage 789", "sendMessage 790", "sendMessage -202"}
+	message.ID, message.From.ID, message.Text = 46, 789, "/ban"
+	message.ReplyTo.ID, message.ReplyTo.From.ID = 45, 457
+	m.moderate(t.Context(), &message)
+	want := []string{"banChatMember 456", "deleteMessage 43", "sendMessage 789", "sendMessage 790", "sendMessage -202 denúncia",
+		"banChatMember 457", "deleteMessage 46", "sendMessage -202 /ban"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("chamadas=%v, esperava=%v", calls, want)
 	}
@@ -85,6 +99,13 @@ func testGroupCommands(t *testing.T, m moderator) {
 		return event.Kind == "Autor banido" && event.MessageID == 42 && strings.Contains(event.Detail, "motivo: spam repetido")
 	}) {
 		t.Fatalf("banimento sem motivo na auditoria do grupo: %v, %v", events, err)
+	}
+	if !slices.ContainsFunc(events, func(event dashboardEvent) bool {
+		return event.Kind == "Autor banido" && event.MessageID == 45
+	}) || !slices.ContainsFunc(events, func(event dashboardEvent) bool {
+		return event.Kind == "Falha ao remover o comando /ban" && event.MessageID == 46 && strings.Contains(event.Detail, "HTTP 403")
+	}) {
+		t.Fatalf("banimento confirmado e falha de remoção ausentes da auditoria: %v", events)
 	}
 }
 

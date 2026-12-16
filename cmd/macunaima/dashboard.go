@@ -57,26 +57,26 @@ type dashboard struct {
 }
 
 type dashboardView struct {
-	BotName       string
-	BasePath      string
-	CSRF          string
-	Search        string
-	ChatID        string
-	Group         dashboardGroup
-	Events        []dashboardEvent
-	OlderEvents   int64
-	LogCursor     int64
-	LogsURL       string
-	Error         string
-	RegisterError string
-	Saved         bool
-	ChannelInput  string
+	BotName          string
+	BasePath         string
+	CSRF             string
+	Search           string
+	ChatID           string
+	Group            dashboardGroup
+	Events           []dashboardEvent
+	OlderEvents      int64
+	LogCursor        int64
+	LogsURL          string
+	Error            string
+	RegisterError    string
+	Saved            bool
+	ChannelInput     string
 	DefaultChannelID int64
-	SpamReady     bool
-	BanPage       bool
-	BanChanged    bool
-	Bans          []dashboardBan
-	BanSync       []dashboardBanSync
+	SpamReady        bool
+	BanPage          bool
+	BanChanged       bool
+	Bans             []dashboardBan
+	BanSync          []dashboardBanSync
 	dashboardGroups
 }
 

@@ -182,9 +182,6 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatalf("gravação sem CSRF: HTTP %d", response.Code)
 	}
 	update.Set("csrf", panel.csrf)
-	if response := do("POST", "/groups/-101", update, true); response.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("spam ativado sem canal de logs: HTTP %d", response.Code)
-	}
 	update.Set("log_channel_id", "-303")
 	update.Set("nudity", "on")
 	update.Set("media_debug", "on")
@@ -207,6 +204,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	other := do("GET", "/groups/-202", nil, false)
 	if body := other.Body.String(); other.Code != 200 ||
 		!strings.Contains(body, `value="3"`) ||
+		!strings.Contains(body, `value="" maxlength="20" pattern="-[0-9]+" placeholder="-1003828517680"`) ||
 		strings.Contains(body, `name="media_debug" checked`) ||
 		strings.Contains(body, "Preferências atualizadas") {
 		t.Fatalf("preferências ou histórico vazaram entre grupos: %d %s", other.Code, body)
@@ -257,7 +255,11 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 	expected := map[int64]string{42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
 	for _, event := range events {
-		if event.ChannelID != -303 || event.Delivered {
+		expectedChannel := int64(-303)
+		if event.Kind == "registered" {
+			expectedChannel = defaultLogChannelID
+		}
+		if event.ChannelID != expectedChannel || event.Delivered {
 			t.Errorf("evento fora da fila do grupo: %+v", event)
 		}
 		if event.Kind == expected[event.MessageID] {
@@ -389,6 +391,45 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	t.Run("orçamento de requisições Gemini", func(t *testing.T) {
 		testGeminiQuota(t, service)
 	})
+
+	update.Del("log_channel_id")
+	response := do("POST", "/groups/-101", update, true)
+	if response.Code != http.StatusOK {
+		t.Fatalf("voltar ao canal padrão com spam ativo: HTTP %d, %s", response.Code, response.Body)
+	}
+	group, err = panel.store.settings(ctx, -101)
+	if err != nil || !group.SpamEnabled || group.LogChannelID != defaultLogChannelID {
+		t.Fatalf("preferências com o canal padrão: %+v, %v", group, err)
+	}
+	events, err = panel.store.events(ctx, -101, 0)
+	if err != nil || len(events) == 0 || events[0].Kind != "settings" || events[0].ChannelID != defaultLogChannelID {
+		t.Fatalf("alteração fora da fila do canal padrão: %v, %v", events, err)
+	}
+}
+
+func TestDashboardDefaultLogChannelMigration(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `
+		ALTER TABLE macunaima_groups ALTER COLUMN log_channel_id DROP NOT NULL;
+		INSERT INTO macunaima_groups (id, title, log_channel_id)
+		VALUES (-101, 'Grupo sem canal', NULL), (-202, 'Grupo com canal próprio', -303);
+		INSERT INTO macunaima_group_events (group_id, kind) VALUES (-101, 'registered');`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, dashboardSchema); err != nil {
+		t.Fatal(err)
+	}
+	store := dashboardStore{db: db}
+	for id, want := range map[int64]int64{-101: defaultLogChannelID, -202: -303} {
+		group, err := store.settings(ctx, id)
+		if err != nil || group.LogChannelID != want {
+			t.Fatalf("canal do grupo %d: %d, %v", id, group.LogChannelID, err)
+		}
+	}
+	if events, err := store.events(ctx, -101, 0); err != nil || len(events) != 1 || events[0].ChannelID != 0 {
+		t.Fatalf("destino do histórico anterior à migração: %v, %v", events, err)
+	}
 }
 
 func TestDashboardPublicRoute(t *testing.T) {

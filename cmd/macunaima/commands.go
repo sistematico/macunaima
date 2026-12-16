@@ -121,18 +121,13 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		return
 	}
 
-	// O banimento pode já ter apagado a mensagem original. O Telegram ignora IDs ausentes.
-	params := chatParams(group.ID)
-	params.Set("message_ids", fmt.Sprintf("[%d,%d]", message.ID, target.ID))
-	var deleted bool
-	deleteErr := m.telegram.post(ctx, m.client, m.token, "deleteMessages", params, &deleted)
-	detail = fmt.Sprintf("Comando %d e mensagem original %d.", message.ID, target.ID)
-	if deleteErr != nil || !deleted {
-		m.record(ctx, group, target.ID, "Falha ao remover mensagens do /ban", detail)
-		m.reply(ctx, message, "O banimento foi confirmado, mas a remoção das mensagens falhou.")
+	// O Telegram revoga as mensagens do usuário banido em supergrupos.
+	if err := m.deleteTelegramMessage(ctx, group.ID, message.ID); err != nil {
+		m.record(ctx, group, message.ID, "Falha ao remover o comando /ban", err.Error())
+		m.reply(ctx, message, "O banimento foi confirmado, mas não consegui apagar o comando /ban. Confira se o bot tem permissão para apagar mensagens.")
 		return
 	}
-	m.record(ctx, group, target.ID, "Mensagens do /ban removidas", detail)
+	m.record(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID))
 }
 
 func (m moderator) reportCommand(ctx context.Context, group dashboardGroup, message *telegramMessage) {
