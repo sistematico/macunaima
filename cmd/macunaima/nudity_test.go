@@ -62,6 +62,39 @@ func TestLargeMediaUsesLocalTelegramFile(t *testing.T) {
 	}
 }
 
+func TestLocalVideoDownloadTimeout(t *testing.T) {
+	api, err := parseTelegramEndpoint("http://127.0.0.1:8081")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name     string
+		size     int64
+		duration time.Duration
+	}{
+		{"vídeo pequeno", maxTelegramFile, mediaTimeout},
+		{"vídeo grande", maxTelegramFile + 1, videoFetchLimit},
+		{"tamanho desconhecido", 0, videoFetchLimit},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var deadline time.Time
+			m := moderator{telegram: api, token: "token-teste", client: &http.Client{
+				Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+					deadline, _ = r.Context().Deadline()
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+				}),
+			}}
+			started := time.Now()
+			if _, err := m.detectNudity(t.Context(), telegramFile{ID: "video", Size: tt.size}, "vídeo"); err == nil {
+				t.Fatal("esperava falha simulada do getFile")
+			}
+			if deadline.Before(started.Add(tt.duration)) || deadline.After(time.Now().Add(tt.duration)) {
+				t.Fatalf("prazo do getFile = %v, esperava %v", deadline.Sub(started), tt.duration)
+			}
+		})
+	}
+}
+
 func TestExtractFramesFromLargeLocalVideo(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("a API local usa descritores em /proc no Linux")

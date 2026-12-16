@@ -22,11 +22,15 @@ import (
 
 const (
 	maxTelegramFile = 20 * 1000 * 1000
-	maxLocalMedia   = 1250 * 1000 * 1000 // tamanho máximo da mídia
+	maxLocalMediaMB = 1250
+	maxLocalMedia   = maxLocalMediaMB * 1000 * 1000
 	frameSize       = 320
 	maxVideoFrames  = 24
 	videoFormats    = "mov,matroska,webm,gif,avi,mpeg,mpegts,ogg"
 	photoFormats    = "image2,jpeg_pipe,png_pipe,webp_pipe"
+	mediaTimeout    = 45 * time.Second
+	videoFetchLimit = 2 * time.Minute
+	videoFrameLimit = 90 * time.Second
 )
 
 //go:embed moderation/nudity.py
@@ -82,9 +86,14 @@ func (message telegramMessage) media() (*telegramFile, string) {
 }
 
 func (m moderator) detectNudity(parent context.Context, file telegramFile, mediaType string) (bool, error) {
-	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
-	defer cancel()
-	media, err := m.openMedia(ctx, file)
+	if !m.telegram.isLocal() || mediaType != "vídeo" || (file.Size > 0 && file.Size <= maxTelegramFile) {
+		ctx, cancel := context.WithTimeout(parent, mediaTimeout)
+		defer cancel()
+		parent = ctx
+	}
+	fetchCtx, cancelFetch := context.WithTimeout(parent, videoFetchLimit)
+	media, err := m.openMedia(fetchCtx, file)
+	cancelFetch()
 	if err != nil {
 		return false, err
 	}
@@ -92,10 +101,14 @@ func (m moderator) detectNudity(parent context.Context, file telegramFile, media
 		defer os.Remove(media.Name())
 	}
 	defer media.Close()
-	frames, err := extractFrames(ctx, media, mediaType, m.telegram.isLocal())
+	frameCtx, cancelFrames := context.WithTimeout(parent, videoFrameLimit)
+	frames, err := extractFrames(frameCtx, media, mediaType, m.telegram.isLocal())
+	cancelFrames()
 	if err != nil {
 		return false, err
 	}
+	ctx, cancel := context.WithTimeout(parent, mediaTimeout)
+	defer cancel()
 	python := m.python
 	if python == "" {
 		python = "python3"
@@ -125,7 +138,7 @@ func (m moderator) openMedia(ctx context.Context, file telegramFile) (*os.File, 
 	limitErr := errPublicMediaLimit
 	if m.telegram.isLocal() {
 		limit = maxLocalMedia
-		limitErr = errors.New("mídia excede o limite local de 250 MB")
+		limitErr = fmt.Errorf("mídia excede o limite local de %d MB", maxLocalMediaMB)
 		// No modo local, o Telegram pode baixar o arquivo antes de responder.
 		client.Timeout = 0
 	}
@@ -230,6 +243,9 @@ func extractFrames(ctx context.Context, media *os.File, mediaType string, local 
 			"-of", "default=noprint_wrappers=1:nokey=1", filename)
 		result, err := probe.Output()
 		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, errors.New("tempo limite da inspeção do vídeo com ffprobe excedido")
+			}
 			return nil, errors.New("falha ao inspecionar o vídeo com ffprobe")
 		}
 		var parseErr error
