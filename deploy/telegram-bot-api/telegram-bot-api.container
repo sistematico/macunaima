@@ -1,0 +1,25 @@
+[Unit]
+Description=Telegram Bot API local do Macunaíma
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=docker.io/aiogram/telegram-bot-api@sha256:5eea12b90695900bd1c61ca4b2d3d743976409058df4e9f6000cd8d36de34d43
+Pull=never
+ContainerName=telegram-bot-api
+Entrypoint=/usr/local/bin/telegram-bot-api
+Exec=--local --http-port=8081 --dir=/var/lib/telegram-bot-api --temp-dir=/var/lib/telegram-bot-api --verbosity=0
+EnvironmentFile=/etc/macunaima/telegram-bot-api.env
+User=1000:1000
+Volume=/var/lib/telegram-bot-api:/var/lib/telegram-bot-api
+PublishPort=127.0.0.1:8081:8081
+LogDriver=none
+NoNewPrivileges=true
+DropCapability=all
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

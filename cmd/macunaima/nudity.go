@@ -22,7 +22,7 @@ import (
 
 const (
 	maxTelegramFile = 20 * 1000 * 1000
-	maxLocalMedia   = 250 * 1000 * 1000
+	maxLocalMedia   = 1250 * 1000 * 1000 // tamanho máximo da mídia
 	frameSize       = 320
 	maxVideoFrames  = 24
 	videoFormats    = "mov,matroska,webm,gif,avi,mpeg,mpegts,ogg"

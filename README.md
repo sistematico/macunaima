@@ -49,9 +49,7 @@ Em uma instalação atrás de proxy, use `DASHBOARD_BASE_PATH` para servir o pai
 
 ### Analisar mídias acima de 20 MB na VPS
 
-Execute o servidor oficial `telegram-bot-api` com `--local` na mesma VPS Linux. Ele usa um `api_id` e um `api_hash` obtidos no portal do Telegram. Configure o serviço para escutar em `127.0.0.1:8081` e dê ao usuário `deploy` acesso de leitura aos arquivos retornados por `getFile`. Use um diretório privado para o cache, pois seus caminhos podem conter o token do bot. Em contêineres, o Macunaíma precisa enxergar os arquivos no mesmo caminho absoluto retornado pelo servidor. [Servidor oficial do Telegram](https://github.com/tdlib/telegram-bot-api#usage) · [Credenciais da API](https://core.telegram.org/api/obtaining_api_id)
-
-Para migrar uma instância existente, pare o Macunaíma e chame `logOut` na API pública usando o token do bot. Em seguida, acrescente `TELEGRAM_BOT_API_URL=http://127.0.0.1:8081` ao arquivo privado `/etc/macunaima/macunaima.env` e inicie `macunaima.service`. O polling, a moderação e o painel passarão a usar o servidor local. Envie uma mídia nova acima de 20 MB para testar com o debug de mídia. Monitore o espaço ocupado pelo cache do servidor do Telegram. [Migração para a API local](https://github.com/tdlib/telegram-bot-api#moving-a-bot-to-a-local-server) · [Método `logOut`](https://core.telegram.org/bots/api#logout)
+Na VPS `ate`, o Macunaíma usa o servidor local do Telegram em `127.0.0.1:8081` para analisar mídias acima de 20 MB. O [guia da Bot API local](deploy/telegram-bot-api/README.md) registra a configuração instalada, a migração, os testes e o procedimento para voltar à API pública.
 
 ## Comandos no Telegram
 
