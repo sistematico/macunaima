@@ -80,8 +80,8 @@ func testGroupCommands(t *testing.T, m moderator) {
 	if !slices.Equal(calls, want) {
 		t.Fatalf("chamadas=%v, esperava=%v", calls, want)
 	}
-	_, events, err := m.store.group(t.Context(), -202)
-	if err != nil || !slices.ContainsFunc(events, func(event groupEvent) bool {
+	events, err := m.store.events(t.Context(), -202, 0)
+	if err != nil || !slices.ContainsFunc(events, func(event dashboardEvent) bool {
 		return event.Kind == "Autor banido" && event.MessageID == 42 && strings.Contains(event.Detail, "motivo: spam repetido")
 	}) {
 		t.Fatalf("banimento sem motivo na auditoria do grupo: %v, %v", events, err)

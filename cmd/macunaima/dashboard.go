@@ -63,11 +63,15 @@ type dashboardView struct {
 	Search        string
 	ChatID        string
 	Group         dashboardGroup
-	Events        []groupEvent
+	Events        []dashboardEvent
+	OlderEvents   int64
+	LogCursor     int64
+	LogsURL       string
 	Error         string
 	RegisterError string
 	Saved         bool
 	ChannelInput  string
+	DefaultChannelID int64
 	SpamReady     bool
 	BanPage       bool
 	BanChanged    bool
@@ -125,6 +129,8 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("POST /groups", d.register)
 	mux.HandleFunc("GET /groups/{id}", d.group)
 	mux.HandleFunc("POST /groups/{id}", d.save)
+	mux.HandleFunc("GET /groups/{id}/logs", d.logs)
+	mux.HandleFunc("GET /logs", d.logs)
 	mux.HandleFunc("GET /bans", d.bans)
 	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
@@ -182,6 +188,7 @@ func (d dashboard) render(w http.ResponseWriter, r *http.Request, fragment, page
 	var html bytes.Buffer
 	view.BotName, view.CSRF, view.BasePath = d.bot.Username, d.csrf, d.basePath
 	view.SpamReady = d.spamReady
+	view.DefaultChannelID = defaultLogChannelID
 	name := page
 	if r.Header.Get("HX-Request") == "true" && fragment != "" {
 		name = fragment
@@ -313,13 +320,13 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		http.NotFound(w, r)
 		return
 	}
-	group, events, err := d.store.group(r.Context(), id)
+	group, err := d.store.settings(r.Context(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
 	}
-	view := dashboardView{Group: group, Events: events}
-	if group.LogChannelID != 0 {
+	view := dashboardView{Group: group}
+	if group.LogChannelID != 0 && group.LogChannelID != defaultLogChannelID {
 		view.ChannelInput = strconv.FormatInt(group.LogChannelID, 10)
 	}
 	status := http.StatusOK
@@ -352,10 +359,10 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 				http.Redirect(w, r, d.basePath+r.URL.Path+"?saved=1", http.StatusSeeOther)
 				return
 			} else {
-				group, events, err := d.store.group(r.Context(), id)
+				group, err := d.store.settings(r.Context(), id)
 				view.Saved = true
 				if err == nil {
-					view.Group, view.Events = group, events
+					view.Group = group
 				}
 			}
 		}
@@ -422,9 +429,7 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 		return "Configure GEMINI_API_KEY no serviço do bot para habilitar o anti-spam."
 	}
 	if input == "" {
-		if settings.SpamEnabled || settings.NudityEnabled || settings.CaptchaEnabled {
-			return "Configure um canal de logs para ativar a moderação."
-		}
+		settings.LogChannelID = defaultLogChannelID
 		return ""
 	}
 	id, err := strconv.ParseInt(input, 10, 64)
@@ -432,7 +437,7 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 		return "Informe o ID numérico do canal, começando com um sinal de menos."
 	}
 	settings.LogChannelID = id
-	if id == previousChannel {
+	if id == previousChannel || id == defaultLogChannelID {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)

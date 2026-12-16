@@ -23,6 +23,16 @@ ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS log_channel_id bigint CHECK (log_channel_id < 0);
 
 ALTER TABLE macunaima_groups
+    ALTER COLUMN log_channel_id SET DEFAULT -1003828517680;
+
+UPDATE macunaima_groups
+SET log_channel_id = DEFAULT
+WHERE log_channel_id IS NULL;
+
+ALTER TABLE macunaima_groups
+    ALTER COLUMN log_channel_id SET NOT NULL;
+
+ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS spam_action smallint NOT NULL DEFAULT 1 CHECK (spam_action BETWEEN 0 AND 4),
     ADD COLUMN IF NOT EXISTS spam_minutes integer NOT NULL DEFAULT 60 CHECK (spam_minutes BETWEEN 1 AND 525600),
     ADD COLUMN IF NOT EXISTS nudity_action smallint NOT NULL DEFAULT 1 CHECK (nudity_action BETWEEN 0 AND 4),

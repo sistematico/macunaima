@@ -193,10 +193,15 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		if body := response.Body.String(); response.Code != 200 ||
 			!strings.Contains(body, "Preferências salvas.") ||
 			!strings.Contains(body, `name="media_debug" checked`) ||
-			strings.Count(body, "Preferências atualizadas") != 1 ||
-			strings.Count(body, "Grupo cadastrado") != 1 {
+			!strings.Contains(body, `href="/macunaima/groups/-101/logs"`) ||
+			strings.Contains(body, "Preferências atualizadas") {
 			t.Fatalf("salvar preferências: %d %s", response.Code, body)
 		}
+	}
+	logs := do("GET", "/groups/-101/logs", nil, false)
+	if body := logs.Body.String(); logs.Code != 200 ||
+		strings.Count(body, "Preferências atualizadas") != 1 || strings.Count(body, "Grupo cadastrado") != 1 {
+		t.Fatalf("logs após salvar preferências: %d %s", logs.Code, body)
 	}
 
 	other := do("GET", "/groups/-202", nil, false)
@@ -242,9 +247,13 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	service.moderate(ctx, &message)
 	message.ID, message.From.ID = 44, 789
 	service.moderate(ctx, &message)
-	group, events, err := panel.store.group(ctx, -101)
+	group, err := panel.store.settings(ctx, -101)
 	if err != nil || !group.NudityEnabled || !group.MediaDebugEnabled || group.LogChannelID != -303 {
 		t.Fatalf("configuração após a moderação: %+v %v", group, err)
+	}
+	events, err := panel.store.events(ctx, -101, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
 	expected := map[int64]string{42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
 	for _, event := range events {
@@ -299,6 +308,13 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	waitDelivery(true)
 	stop()
 	<-done
+	global := do("GET", "/logs", nil, false)
+	if body := global.Body.String(); global.Code != 200 ||
+		!strings.Contains(body, "Publicado após falha.") ||
+		!strings.Contains(body, `href="/macunaima/groups/-101/logs">Grupo Rio`) ||
+		!strings.Contains(body, `href="/macunaima/groups/-202/logs">Grupo Serra`) {
+		t.Fatalf("logs globais após publicação: %d %s", global.Code, body)
+	}
 
 	update.Set("nudity_action", "0")
 	update.Set("nudity_minutes", "120")
@@ -379,6 +395,7 @@ func TestDashboardPublicRoute(t *testing.T) {
 	handler := (dashboard{basePath: "/macunaima"}).handler("admin", "senha-teste")
 	for path, expected := range map[string]int{
 		"/": http.StatusNotFound, "/macunaima": http.StatusPermanentRedirect, "/macunaima/": http.StatusUnauthorized,
+		"/macunaima/logs": http.StatusUnauthorized, "/macunaima/groups/-101/logs": http.StatusUnauthorized,
 	} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
@@ -389,6 +406,63 @@ func TestDashboardPublicRoute(t *testing.T) {
 			t.Error("a rota pública deve identificar a autenticação do painel")
 		}
 	}
+}
+
+func TestDashboardLogPagination(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `
+		INSERT INTO macunaima_groups (id, title) VALUES (-101, 'Grupo Rio'), (-202, 'Grupo Serra'), (-303, 'Grupo Vazio');
+		INSERT INTO macunaima_group_events (group_id, kind, detail)
+		SELECT -101, 'Evento Rio', 'Rio ' || n FROM generate_series(1, 21) AS n ORDER BY n;
+		INSERT INTO macunaima_group_events (group_id, kind, detail) VALUES (-202, 'Evento Serra', 'Serra 1');`); err != nil {
+		t.Fatal(err)
+	}
+	handler := (dashboard{store: dashboardStore{db: db}}).handler("admin", "senha-teste")
+	get := func(path string, status int) string {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.SetBasicAuth("admin", "senha-teste")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("%s: HTTP %d, esperado %d", path, response.Code, status)
+		}
+		return response.Body.String()
+	}
+
+	for _, tc := range []struct {
+		path, other string
+		cursor      int
+	}{
+		{"/groups/-101/logs", "Evento Serra", 1},
+		{"/logs", "", 2},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			next := tc.path + "?cursor=" + strconv.Itoa(tc.cursor)
+			first := get(tc.path, http.StatusOK)
+			if !strings.Contains(first, `href="`+next+`"`) ||
+				strings.Count(first, "<li>") != dashboardLogPageSize ||
+				strings.Index(first, "<small>Rio 21</small>") < 0 ||
+				strings.Index(first, "<small>Rio 21</small>") > strings.Index(first, "<small>Rio 20</small>") ||
+				(tc.other != "" && strings.Contains(first, tc.other)) {
+				t.Fatalf("primeira página: %s", first)
+			}
+			older := get(next, http.StatusOK)
+			if strings.Count(older, "<li>") != tc.cursor ||
+				!strings.Contains(older, "<small>Rio 1</small>") ||
+				strings.Contains(older, "Eventos anteriores") ||
+				!strings.Contains(older, "Mais recentes") {
+				t.Fatalf("página de eventos anteriores: %s", older)
+			}
+		})
+	}
+	if body := get("/groups/-303/logs", http.StatusOK); !strings.Contains(body, "Nenhum evento registrado.") {
+		t.Fatalf("grupo sem eventos: %s", body)
+	}
+	get("/groups/-404/logs", http.StatusNotFound)
+	get("/groups/invalido/logs", http.StatusNotFound)
+	get("/logs?cursor=-1", http.StatusBadRequest)
 }
 
 func TestPunishmentPriority(t *testing.T) {
