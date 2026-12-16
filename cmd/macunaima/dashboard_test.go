@@ -92,7 +92,8 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				result = "true"
 			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-303" ||
-					!strings.Contains(r.Form.Get("text"), "Mensagem removida") {
+					!strings.Contains(r.Form.Get("text"), "Mensagem removida") ||
+					strings.Contains(r.Form.Get("text"), "Promoção <b>spam</b>") {
 					t.Errorf("publicação inesperada: %v", r.Form)
 				}
 				if auditAttempts.Add(1) == 1 {
@@ -234,7 +235,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste",
 		geminiQuota: geminiQuota{requestsPerDay: 100}}
 	var message telegramMessage
-	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Mensagem de teste"}`), &message); err != nil {
+	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Promoção <b>spam</b>\ncredencial teste"}`), &message); err != nil {
 		t.Fatal(err)
 	}
 	service.moderate(ctx, &message)
@@ -265,9 +266,26 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		if event.Kind == expected[event.MessageID] {
 			delete(expected, event.MessageID)
 		}
+		if event.Kind == "Mensagem removida" {
+			if event.RemovedContent != "Promoção <b>spam</b>\ncredencial [credencial omitida]" {
+				t.Errorf("conteúdo da mensagem removida: %q", event.RemovedContent)
+			}
+		} else if event.RemovedContent != "" {
+			t.Errorf("conteúdo presente em evento sem remoção: %s", event.Kind)
+		}
 	}
 	if len(expected) != 0 {
 		t.Errorf("eventos de moderação ausentes: %v", expected)
+	}
+	groupLogs := do("GET", "/groups/-101/logs", nil, false)
+	if body := groupLogs.Body.String(); groupLogs.Code != http.StatusOK ||
+		!strings.Contains(body, "Promoção &lt;b&gt;spam&lt;/b&gt;\ncredencial [credencial omitida]") ||
+		strings.Contains(body, "Promoção <b>spam</b>") {
+		t.Fatalf("conteúdo removido nos logs do grupo: %d %s", groupLogs.Code, body)
+	}
+	otherLogs := do("GET", "/groups/-202/logs", nil, false)
+	if body := otherLogs.Body.String(); otherLogs.Code != http.StatusOK || strings.Contains(body, "Promoção") {
+		t.Fatalf("conteúdo em logs de outro grupo: %d %s", otherLogs.Code, body)
 	}
 
 	t.Run("debug de mídia publicada por administrador", func(t *testing.T) {
@@ -312,7 +330,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	<-done
 	global := do("GET", "/logs", nil, false)
 	if body := global.Body.String(); global.Code != 200 ||
-		!strings.Contains(body, "Publicado após falha.") ||
+		!strings.Contains(body, "Publicado após falha") || strings.Contains(body, "Promoção") ||
 		!strings.Contains(body, `href="/macunaima/groups/-101/logs">Grupo Rio`) ||
 		!strings.Contains(body, `href="/macunaima/groups/-202/logs">Grupo Serra`) {
 		t.Fatalf("logs globais após publicação: %d %s", global.Code, body)

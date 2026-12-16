@@ -105,11 +105,7 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 
 	detail := fmt.Sprintf("/ban · usuário %d · comando %d", target.From.ID, message.ID)
 	if reason != "" {
-		for _, secret := range []string{m.token, m.geminiKey} {
-			if secret != "" {
-				reason = strings.ReplaceAll(reason, secret, "[credencial omitida]")
-			}
-		}
+		reason = m.redactCredentials(reason)
 		runes := []rune(reason)
 		if len(runes) > 500 {
 			reason = string(runes[:500]) + "…"
@@ -127,7 +123,7 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		m.reply(ctx, message, "O banimento foi confirmado, mas não consegui apagar o comando /ban. Confira se o bot tem permissão para apagar mensagens.")
 		return
 	}
-	m.record(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID))
+	m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
 }
 
 func (m moderator) reportCommand(ctx context.Context, group dashboardGroup, message *telegramMessage) {

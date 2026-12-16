@@ -12,6 +12,8 @@ O código, os testes e os recursos incorporados ao binário ficam em `cmd/macuna
 
 O painel usa Go 1.25, PostgreSQL e HTMX 4.0.2. Ele permite buscar grupos por nome ou ID e configurar os filtros. Nas preferências de cada grupo, abra **Logs do grupo** para consultar seu histórico de auditoria. No menu do painel, **Logs globais** reúne os eventos de todos os grupos e identifica a origem de cada registro. As duas páginas exibem 20 eventos por vez. O bot aplica as preferências salvas às próximas mensagens e usa o PostgreSQL para manter o histórico e a fila de entrega dos logs. [HTMX 4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
 
+Em **Logs do grupo**, as novas remoções confirmadas pelo bot incluem o texto ou a legenda da mensagem. Mídias sem legenda aparecem identificadas pelo tipo quando disponível. O conteúdo fica restrito a essa página do painel.
+
 1. Instale o Make, o Podman e um provedor do Compose, como `podman-compose`. Se o projeto ainda estiver sem um arquivo `.env`, use `.env.example` como ponto de partida. [Documentação do Podman Compose](https://docs.podman.io/en/latest/markdown/podman-compose.1.html)
 2. Preencha `BOT_TOKEN` e defina senhas diferentes para `DASHBOARD_PASSWORD` e `POSTGRES_PASSWORD`. Para ativar o anti-spam, preencha também `GEMINI_API_KEY` com uma chave do Google AI Studio. O nome de usuário do painel usa `admin` por padrão.
 3. Inicie o bot e o banco com `make local-up` e abra [http://127.0.0.1:8080](http://127.0.0.1:8080).

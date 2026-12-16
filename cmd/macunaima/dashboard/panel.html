@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
+  <title>{{if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
   <link rel="stylesheet" href="{{.BasePath}}/static/panel.css">
   <script src="{{.BasePath}}/static/htmx-4.0.2.min.js" defer></script>
 </head>
@@ -22,10 +22,10 @@
       <a href="{{.BasePath}}/bans" {{if .BanPage}}aria-current="page"{{end}}><span class="shield-icon" aria-hidden="true"></span>Banimentos</a>
       <a href="{{.BasePath}}/logs" {{if and .LogsURL (not .Group.ID)}}aria-current="page"{{end}}><span class="nav-icon logs-icon" aria-hidden="true"></span>Logs globais</a>
     </nav>
-    <div class="sidebar-bot">
+    {{if .BotName}}<div class="sidebar-bot">
       <span class="status-dot" aria-hidden="true"></span>
-      <div><strong>@{{.BotName}}</strong><small>Identidade verificada</small></div>
-    </div>
+      <a href="https://t.me/{{.BotName}}">@{{.BotName}}</a>
+    </div>{{end}}
   </aside>
   <main id="main" class="main">
 {{end}}
@@ -39,7 +39,6 @@
 
 {{define "overview"}}
 {{template "head" .}}
-<div class="topline"><span>Painel administrativo</span><span class="platform">Telegram</span></div>
 <header class="hero">
   <div class="hero-content">
     <h1>Visão geral</h1>
@@ -55,14 +54,14 @@
   </article>
   <article class="stat">
     <span class="stat-icon" aria-hidden="true"><span class="shield-icon"></span></span>
-    <div><p>Com anti-spam configurado</p><strong>{{.Configured}}</strong></div>
+    <div><p>Com anti-spam ativo</p><strong>{{.Configured}}</strong></div>
   </article>
 </section>
 
 <div class="workspace">
   <section class="card groups-card" id="grupos" aria-labelledby="groups-title">
     <div class="card-heading">
-      <div><h2 id="groups-title">Grupos</h2><p>Abra um grupo para editar suas preferências.</p></div>
+      <h2 id="groups-title">Grupos</h2>
     </div>
     <form class="search" action="{{.BasePath}}/" method="get" hx-get="{{.BasePath}}/" hx-target="#group-results" hx-swap="outerHTML" hx-replace-url="true" hx-sync="this:replace">
       <label class="sr-only" for="search">Buscar por nome ou ID</label>
@@ -97,14 +96,14 @@
   {{if .Error}}
   <p class="notice error">{{.Error}}</p>
   {{else if .Groups}}
-  <table>
+  <table class="group-table">
     <thead><tr><th scope="col">Grupo</th><th scope="col">Anti-spam</th><th scope="col">Nudez</th></tr></thead>
     <tbody>
       {{range .Groups}}
       <tr>
         <td><a class="group-link" href="{{$.BasePath}}/groups/{{.ID}}">{{.Title}} <span aria-hidden="true">↗</span></a><code>{{.ID}}</code></td>
-        <td>{{if .SpamEnabled}}<span class="pill green">Configurado</span>{{else}}<span class="pill">Desativado</span>{{end}}</td>
-        <td>{{if .NudityEnabled}}<span class="pill green">Configurada</span>{{else}}<span class="pill">Desativada</span>{{end}}</td>
+        <td>{{if .SpamEnabled}}<span class="pill green">Ativo</span>{{else}}<span class="pill">Desativado</span>{{end}}</td>
+        <td>{{if .NudityEnabled}}<span class="pill green">Ativa</span>{{else}}<span class="pill">Desativada</span>{{end}}</td>
       </tr>
       {{end}}
     </tbody>
@@ -140,7 +139,7 @@
 
 {{define "detail"}}
 {{template "head" .}}
-<div class="topline"><a href="{{.BasePath}}/#grupos">← Voltar aos grupos</a><span class="platform">Telegram</span></div>
+<nav class="topline" aria-label="Navegação do grupo"><a href="{{.BasePath}}/#grupos">← Voltar aos grupos</a></nav>
 {{template "group" .}}
 {{template "foot" .}}
 {{end}}
@@ -151,34 +150,45 @@
   <header class="detail-head">
     <span class="detail-icon" aria-hidden="true"><span class="nav-icon people-icon"></span></span>
     <div><h1>{{.Group.Title}}</h1><p>ID do grupo <code>{{.Group.ID}}</code></p></div>
+    <a class="button secondary detail-action" href="{{.BasePath}}/groups/{{.Group.ID}}/logs"><span class="nav-icon logs-icon" aria-hidden="true"></span>Logs do grupo</a>
   </header>
   <p class="notice info">Administradores são isentos da moderação automática.</p>
   <div class="detail-workspace">
     <section class="card settings" aria-labelledby="settings-title">
       <div class="card-heading">
         <h2 id="settings-title">Preferências</h2>
-        <a class="group-link" href="{{.BasePath}}/groups/{{.Group.ID}}/logs">Logs do grupo</a>
       </div>
       <form method="post" action="{{.BasePath}}/groups/{{.Group.ID}}" hx-post="{{.BasePath}}/groups/{{.Group.ID}}" hx-target="#group-panel" hx-swap="outerHTML" hx-sync="this:drop">
         <input type="hidden" name="csrf" value="{{.CSRF}}">
-        <label class="setting"><span><strong>Detecção de spam</strong><small>Analisar textos e legendas com Gemini.</small></span><input class="toggle" type="checkbox" name="spam" {{if .Group.SpamEnabled}}checked{{end}}></label>
-        {{if not .SpamReady}}<p class="notice info">Configure <code>GEMINI_API_KEY</code> no serviço para ativar o anti-spam.</p>{{end}}
-        <label class="setting"><span><strong>Análise de links</strong><small>Incluir os endereços na análise de spam sem abrir as páginas.</small></span><input class="toggle" type="checkbox" name="links" {{if .Group.InspectLinks}}checked{{end}}></label>
-        {{template "punishment" (punishmentField "spam" "spam" .Group.SpamPunishment)}}
-        <label class="setting"><span><strong>Detecção de nudez</strong><small>Analisar fotos e quadros de vídeos localmente.</small></span><input class="toggle" type="checkbox" name="nudity" {{if .Group.NudityEnabled}}checked{{end}}></label>
-        {{template "punishment" (punishmentField "nudity" "nudez" .Group.NudityPunishment)}}
-        <label class="setting"><span><strong>Debug de mídia</strong><small>Enviar o resultado de cada análise de nudez aos administradores no privado. Para receber, inicie uma conversa com o bot.</small></span><input class="toggle" type="checkbox" name="media_debug" {{if .Group.MediaDebugEnabled}}checked{{end}}></label>
-        <p class="punishment-hint" id="punishment-hint">Silenciar e banir exigem um supergrupo e permissão para banir usuários. O Telegram apaga as mensagens anteriores do autor no supergrupo ao bani-lo.</p>
-        <div class="audit-channel">
-          <label for="log-channel-id">ID do canal de logs</label>
-          <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="{{.DefaultChannelID}}" aria-describedby="log-channel-hint">
-          <small id="log-channel-hint">Deixe em branco para usar o canal padrão <code>{{.DefaultChannelID}}</code>. O bot precisa de permissão para publicar no canal.</small>
+        <div class="settings-grid">
+          <fieldset>
+            <legend>Anti-spam</legend>
+            <label class="setting"><span><strong>Detecção de spam</strong><small>Analisar textos e legendas com Gemini.</small></span><input class="toggle" type="checkbox" name="spam" {{if .Group.SpamEnabled}}checked{{end}}></label>
+            {{if not .SpamReady}}<p class="notice info">Configure <code>GEMINI_API_KEY</code> no serviço para ativar o anti-spam.</p>{{end}}
+            <label class="setting"><span><strong>Análise de links</strong><small>Incluir os endereços na análise de spam sem abrir as páginas.</small></span><input class="toggle" type="checkbox" name="links" {{if .Group.InspectLinks}}checked{{end}}></label>
+            {{template "punishment" (punishmentField "spam" "spam" .Group.SpamPunishment)}}
+          </fieldset>
+          <fieldset>
+            <legend>Filtro de nudez</legend>
+            <label class="setting"><span><strong>Detecção de nudez</strong><small>Analisar fotos e quadros de vídeos localmente.</small></span><input class="toggle" type="checkbox" name="nudity" {{if .Group.NudityEnabled}}checked{{end}}></label>
+            <label class="setting"><span><strong>Debug de mídia</strong><small>Enviar o resultado de cada análise de nudez aos administradores no privado. Para receber, inicie uma conversa com o bot.</small></span><input class="toggle" type="checkbox" name="media_debug" {{if .Group.MediaDebugEnabled}}checked{{end}}></label>
+            {{template "punishment" (punishmentField "nudity" "nudez" .Group.NudityPunishment)}}
+          </fieldset>
         </div>
-        <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros têm 5 minutos para resolver uma soma antes de poder enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
-        <label class="setting"><span><strong>Limite de avisos</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="number" type="number" name="warning_limit" min="1" max="10" value="{{.Group.WarningLimit}}" required></label>
+        <p class="punishment-hint" id="punishment-hint">Silenciar e banir exigem um supergrupo e permissão para banir usuários. O Telegram apaga as mensagens anteriores do autor no supergrupo ao bani-lo.</p>
+        <fieldset class="group-options">
+          <legend>Auditoria e novos membros</legend>
+          <div class="audit-channel">
+            <label for="log-channel-id">ID do canal de logs</label>
+            <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="{{.DefaultChannelID}}" aria-describedby="log-channel-hint">
+            <small id="log-channel-hint">Deixe em branco para usar o canal padrão <code>{{.DefaultChannelID}}</code>. O bot precisa de permissão para publicar no canal.</small>
+          </div>
+          <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros têm 5 minutos para resolver uma soma antes de poder enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
+          <label class="setting"><span><strong>Limite de avisos</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="number" type="number" name="warning_limit" min="1" max="10" value="{{.Group.WarningLimit}}" required></label>
+        </fieldset>
         {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>{{end}}
         {{if .Saved}}<p class="notice success" role="status">Preferências salvas.</p>{{end}}
-        <button class="button primary" type="submit">Salvar preferências</button>
+        <div class="settings-footer"><button class="button primary" type="submit">Salvar preferências</button></div>
       </form>
     </section>
   </div>
@@ -219,29 +229,32 @@
 
 {{define "bans"}}
 {{template "head" .}}
-<section class="card bans" aria-labelledby="bans-title">
-  <div class="card-heading"><div><h1 id="bans-title">Banimentos</h1>
+<header class="detail-head">
+  <span class="detail-icon" aria-hidden="true"><span class="shield-icon"></span></span>
+  <div><h1 id="bans-title">Banimentos</h1>
     <p>Um banimento local vale no grupo de origem. Um banimento global vale nos supergrupos onde o bot pode banir usuários.</p>
-  </div></div>
+  </div>
+</header>
+<section class="card bans" aria-labelledby="bans-title">
   {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>
   {{else if .BanChanged}}<p class="notice success" role="status">Alteração registrada. A sincronização com o Telegram pode levar alguns instantes.</p>{{end}}
   {{if .Bans}}
   <div class="ban-table">
-    <table>
-      <thead><tr><th scope="col">Usuário</th><th scope="col">Grupo de origem</th><th scope="col">Alcance</th><th scope="col">Término</th><th scope="col">Ações</th></tr></thead>
-      <tbody>
+    <table role="table">
+      <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Usuário</th><th scope="col" role="columnheader">Grupo de origem</th><th scope="col" role="columnheader">Alcance</th><th scope="col" role="columnheader">Término</th><th scope="col" role="columnheader">Ações</th></tr></thead>
+      <tbody role="rowgroup">
         {{range .Bans}}
-        <tr>
-          <td><strong>{{.UserID}}</strong>{{if .Reason}}<small>{{.Reason}}</small>{{end}}</td>
-          <td><a class="group-link" href="{{$.BasePath}}/groups/{{.GroupID}}">{{.GroupTitle}}</a></td>
-          <td>{{if .Global}}Global{{else}}Local{{end}}</td>
-          <td>{{if .Until}}<time datetime="{{.Until.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Until.UTC.Format "02/01/2006 às 15:04"}} UTC</time>{{else}}Permanente{{end}}</td>
-          <td>
+        <tr role="row">
+          <td role="cell"><span class="ban-label" aria-hidden="true">Usuário</span><strong>{{.UserID}}</strong>{{if .Reason}}<small>{{.Reason}}</small>{{end}}</td>
+          <td role="cell"><span class="ban-label" aria-hidden="true">Grupo de origem</span><a class="group-link" href="{{$.BasePath}}/groups/{{.GroupID}}">{{.GroupTitle}}</a></td>
+          <td role="cell"><span class="ban-label" aria-hidden="true">Alcance</span>{{if .Global}}<span class="pill green">Global</span>{{else}}<span class="pill">Local</span>{{end}}</td>
+          <td role="cell"><span class="ban-label" aria-hidden="true">Término</span>{{if .Until}}<time datetime="{{.Until.UTC.Format "2006-01-02T15:04:05Z"}}">{{.Until.UTC.Format "02/01/2006 às 15:04"}} UTC</time>{{else}}Permanente{{end}}</td>
+          <td role="cell">
             <form class="ban-actions" action="{{$.BasePath}}/bans/{{.GroupID}}/{{.UserID}}" method="post">
               <input type="hidden" name="csrf" value="{{$.CSRF}}">
               {{if .Global}}<button class="button secondary" type="submit" name="action" value="local">Tornar local</button>
               {{else}}<button class="button secondary" type="submit" name="action" value="global">Tornar global</button>{{end}}
-              <button class="button secondary" type="submit" name="action" value="revoke">Revogar</button>
+              <button class="button danger" type="submit" name="action" value="revoke">Revogar</button>
             </form>
           </td>
         </tr>
@@ -249,7 +262,7 @@
       </tbody>
     </table>
   </div>
-  {{else if not .Error}}<p>Nenhum banimento ativo.</p>{{end}}
+  {{else if not .Error}}<div class="empty"><strong>Nenhum banimento ativo.</strong></div>{{end}}
 </section>
 {{if .BanSync}}
 <section class="card commands" aria-labelledby="ban-sync-title">

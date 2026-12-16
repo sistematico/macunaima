@@ -274,7 +274,7 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	if len(removals) > 0 && ctx.Err() == nil {
-		m.removeMessage(ctx, group, message.ID, strings.Join(removals, " e "))
+		m.removeMessage(ctx, group, message, strings.Join(removals, " e "))
 		if strongest.Action > deleteMessage && ctx.Err() == nil {
 			m.punishMember(ctx, group, message, member, strongest, punishmentReason)
 		}
@@ -311,7 +311,8 @@ func (m moderator) chatMember(ctx context.Context, groupID, userID int64) (teleg
 	return member, err
 }
 
-func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, messageID int64, detail string) {
+func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, message *telegramMessage, detail string) {
+	messageID := message.ID
 	if !m.record(ctx, group, messageID, "Tentativa de remoção", detail) {
 		return
 	}
@@ -319,7 +320,31 @@ func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, mess
 		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
 		return
 	}
-	m.record(ctx, group, messageID, "Mensagem removida", detail)
+	m.recordEvent(ctx, group, messageID, "Mensagem removida", detail, m.removedContent(message))
+}
+
+func (m moderator) removedContent(message *telegramMessage) string {
+	content := message.Text
+	if content == "" {
+		content = message.Caption
+	}
+	if content == "" {
+		if _, mediaType := message.media(); mediaType != "" {
+			return "[" + mediaType + " sem legenda]"
+		}
+		return "[mensagem sem texto ou legenda]"
+	}
+	// O PostgreSQL não aceita caracteres NUL em colunas de texto.
+	return strings.ReplaceAll(m.redactCredentials(content), "\x00", "�")
+}
+
+func (m moderator) redactCredentials(text string) string {
+	for _, secret := range []string{m.token, m.geminiKey} {
+		if secret != "" {
+			text = strings.ReplaceAll(text, secret, "[credencial omitida]")
+		}
+	}
+	return text
 }
 
 func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID int64) error {
@@ -336,12 +361,16 @@ func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID
 }
 
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {
+	return m.recordEvent(parent, group, messageID, kind, detail, "")
+}
+
+func (m moderator) recordEvent(parent context.Context, group dashboardGroup, messageID int64, kind, detail, removedContent string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
 	defer cancel()
 	_, err := m.store.db.Exec(ctx, `
-		INSERT INTO macunaima_group_events (group_id, kind, detail, message_id, channel_id)
-		VALUES ($1, $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0))`,
-		group.ID, kind, detail, messageID, group.LogChannelID)
+		INSERT INTO macunaima_group_events (group_id, kind, detail, message_id, channel_id, removed_content)
+		VALUES ($1, $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0), $6)`,
+		group.ID, kind, detail, messageID, group.LogChannelID, removedContent)
 	if err == nil {
 		return true
 	}

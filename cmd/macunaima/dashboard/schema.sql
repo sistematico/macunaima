@@ -40,6 +40,7 @@ ALTER TABLE macunaima_groups
 
 ALTER TABLE macunaima_group_events
     ADD COLUMN IF NOT EXISTS detail text NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS removed_content text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS message_id bigint,
     ADD COLUMN IF NOT EXISTS channel_id bigint,
     ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
