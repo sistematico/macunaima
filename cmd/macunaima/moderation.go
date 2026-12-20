@@ -81,6 +81,8 @@ type telegramMessage struct {
 	SenderChat    *struct {
 		ID int64 `json:"id"`
 	} `json:"sender_chat"`
+	ThreadID        int64            `json:"message_thread_id"`
+	IsTopic         bool             `json:"is_topic_message"`
 	Text            string           `json:"text"`
 	Caption         string           `json:"caption"`
 	Entities        []telegramEntity `json:"entities"`

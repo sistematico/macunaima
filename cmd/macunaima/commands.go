@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"html"
 	"log"
 	"strconv"
 	"strings"
@@ -20,7 +21,7 @@ func parseCommand(text, botName string) (command, reason string) {
 		return "", ""
 	}
 	switch name {
-	case "/ban", "/captcha":
+	case "/ban", "/captcha", "/del", "/apagar":
 		return name, reason
 	case "/report", "/reportar", "/ping":
 		if reason == "" {
@@ -76,6 +77,11 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 			return false
 		}
 		m.reply(ctx, message, fmt.Sprintf("pong · %d ms", time.Since(started).Milliseconds()))
+	case "/del", "/apagar":
+		if !admin {
+			return false
+		}
+		m.deleteCommand(ctx, group, message, command, reason)
 	case "/captcha":
 		if !admin {
 			return false
@@ -130,6 +136,79 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		return
 	}
 	m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
+}
+
+func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, message *telegramMessage, command, note string) {
+	target := message.ReplyTo
+	if target == nil || target.ID <= 0 || target.Chat.ID != group.ID {
+		m.reply(ctx, message, fmt.Sprintf("Use %s [mensagem opcional] em resposta à mensagem que deseja apagar.", command))
+		return
+	}
+	var author string
+	switch {
+	case target.SenderChat != nil:
+		// Administradores anônimos publicam em nome do próprio grupo.
+		if target.SenderChat.ID == group.ID {
+			m.reply(ctx, message, "Administradores são isentos de moderação.")
+			return
+		}
+		author = fmt.Sprintf("chat %d", target.SenderChat.ID)
+	case target.From == nil || target.From.ID <= 0:
+		m.reply(ctx, message, "Escolha uma mensagem publicada por um membro identificado do grupo.")
+		return
+	case target.From.ID == m.bot.ID:
+		author = "o próprio bot"
+	default:
+		member, err := m.chatMember(ctx, group.ID, target.From.ID)
+		if err != nil {
+			m.reply(ctx, message, "Não consegui verificar a condição do autor no grupo.")
+			return
+		}
+		if member.isAdmin() {
+			m.reply(ctx, message, "Administradores são isentos de moderação.")
+			return
+		}
+		author = fmt.Sprintf("usuário %d", target.From.ID)
+	}
+
+	if err := m.deleteTelegramMessage(ctx, group.ID, target.ID); err != nil {
+		m.record(ctx, group, target.ID, "Falha ao apagar mensagem com "+command, err.Error())
+		m.reply(ctx, message, "Não consegui apagar a mensagem. Confira se o bot tem permissão para apagar mensagens.")
+		return
+	}
+	detail := fmt.Sprintf("%s · %s · comando %d", command, author, message.ID)
+	if note != "" {
+		note = m.redactCredentials(note)
+		if runes := []rune(note); len(runes) > 1000 {
+			note = string(runes[:1000]) + "…"
+		}
+		detail += " · aviso: " + note
+	}
+	m.recordEvent(ctx, group, target.ID, "Mensagem apagada por administrador", detail, m.removedContent(target))
+	if err := m.deleteTelegramMessage(ctx, group.ID, message.ID); err != nil {
+		m.record(ctx, group, message.ID, "Falha ao remover o comando "+command, err.Error())
+	}
+	if note == "" {
+		return
+	}
+
+	params := chatParams(group.ID)
+	params.Set("parse_mode", "HTML")
+	if message.IsTopic && message.ThreadID > 0 {
+		params.Set("message_thread_id", strconv.FormatInt(message.ThreadID, 10))
+	}
+	recipient := "Atenção"
+	if target.SenderChat == nil && target.From.ID != m.bot.ID {
+		name := target.From.FirstName
+		if name == "" {
+			name = "membro"
+		}
+		recipient = fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, target.From.ID, html.EscapeString(name))
+	}
+	body := fmt.Sprintf("%s, sua mensagem foi apagada por um administrador.\n\n%s", recipient, html.EscapeString(note))
+	if err := m.sendMessage(ctx, params, body); err != nil {
+		m.record(ctx, group, message.ID, "Falha ao enviar o aviso do comando "+command, err.Error())
+	}
 }
 
 func (m moderator) captchaCommand(ctx context.Context, group dashboardGroup, message *telegramMessage, argument string) {

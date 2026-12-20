@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +122,10 @@ func TestCommandPermissions(t *testing.T) {
 		{"dono não denuncia", "/reportar", "creator", ""},
 		{"admin alvo é isento", "/ban infração", "administrator", "Administradores são isentos de banimento."},
 		{"membro não altera captcha", "/captcha 10", "member", ""},
+		{"membro não apaga", "/del", "member", ""},
+		{"membro não apaga com aviso", "/apagar sem spam", "member", ""},
+		{"admin alvo é isento de /del", "/del@macunaimabot", "administrator", "Administradores são isentos de moderação."},
+		{"admin alvo é isento de /apagar", "/apagar regras", "creator", "Administradores são isentos de moderação."},
 		{"admin consulta captcha", "/captcha", "administrator", "Captcha desativado. Prazo para responder: 5 minutos."},
 		{"admin informa prazo inválido", "/captcha 1441", "creator", "Informe um prazo de 1 a 1440 minutos."},
 		{"admin informa prazo não numérico", "/captcha dez", "administrator", "Informe um prazo de 1 a 1440 minutos."},
@@ -161,5 +166,101 @@ func TestCommandPermissions(t *testing.T) {
 				t.Fatalf("comando tratado=%v, resposta=%q, prefixo esperado=%q", handled, reply, tc.reply)
 			}
 		})
+	}
+}
+
+func TestDeleteCommand(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx := t.Context()
+	const groupID = -100555
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups (id, title) VALUES ($1, 'Grupo Mar')`, groupID); err != nil {
+		t.Fatal(err)
+	}
+	store := dashboardStore{db: db}
+	group, err := store.settings(ctx, groupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var calls []string
+	var notice url.Values
+	failDelete := ""
+	m := moderator{store: store, bot: telegramBot{ID: 123, Username: "MacunaimaBot"},
+		client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			if chat := r.Form.Get("chat_id"); chat != "-100555" {
+				t.Fatalf("chamada fora do grupo: %v", r.Form)
+			}
+			method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+			result := "true"
+			switch method {
+			case "getChatMember":
+				status := "member"
+				if r.Form.Get("user_id") == "789" {
+					status = "administrator"
+				}
+				result = `{"status":"` + status + `"}`
+			case "deleteMessage":
+				calls = append(calls, method+" "+r.Form.Get("message_id"))
+				if r.Form.Get("message_id") == failDelete {
+					return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+				}
+			case "sendMessage":
+				calls = append(calls, method)
+				notice = r.Form
+				result = `{"message_id":99}`
+			default:
+				t.Fatalf("método inesperado: %s", method)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":` + result + `}`))}, nil
+		})}}
+	send := func(id int64, text string, targetID int64, topic bool) {
+		target := &telegramMessage{ID: targetID, From: &telegramUser{ID: 456, FirstName: "Ana <b>"}, Text: "compre já"}
+		target.Chat.ID = groupID
+		message := &telegramMessage{ID: id, Text: text, From: &telegramUser{ID: 789}, ReplyTo: target, ThreadID: 7, IsTopic: topic}
+		message.Chat.ID, message.Chat.Type = groupID, "supergroup"
+		if !m.handleCommand(ctx, group, message, time.Now()) {
+			t.Fatalf("comando %q não foi tratado", text)
+		}
+	}
+
+	send(51, "/del", 50, false)
+	if want := []string{"deleteMessage 50", "deleteMessage 51"}; !slices.Equal(calls, want) {
+		t.Fatalf("/del silencioso: chamadas=%v, esperava=%v", calls, want)
+	}
+
+	calls = nil
+	send(53, "/apagar Leia as regras do grupo", 52, true)
+	if want := []string{"deleteMessage 52", "deleteMessage 53", "sendMessage"}; !slices.Equal(calls, want) {
+		t.Fatalf("/apagar com aviso: chamadas=%v, esperava=%v", calls, want)
+	}
+	if text := notice.Get("text"); !strings.Contains(text, `<a href="tg://user?id=456">Ana &lt;b&gt;</a>`) ||
+		!strings.HasSuffix(text, "Leia as regras do grupo") || notice.Get("message_thread_id") != "7" || notice.Has("reply_parameters") {
+		t.Fatalf("aviso incorreto: %v", notice)
+	}
+
+	calls, failDelete = nil, "54"
+	send(55, "/del aviso", 54, false)
+	if len(calls) != 2 || calls[0] != "deleteMessage 54" || calls[1] != "sendMessage" ||
+		!strings.Contains(notice.Get("text"), "Não consegui apagar a mensagem") {
+		t.Fatalf("falha ao apagar não foi informada ao administrador: %v, %v", calls, notice)
+	}
+
+	events, err := store.events(ctx, groupID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted := func(id int64, detail string) bool {
+		return slices.ContainsFunc(events, func(event dashboardEvent) bool {
+			return event.Kind == "Mensagem apagada por administrador" && event.MessageID == id && strings.Contains(event.Detail, detail)
+		})
+	}
+	if !deleted(50, "/del · usuário 456 · comando 51") || !deleted(52, "aviso: Leia as regras do grupo") ||
+		!slices.ContainsFunc(events, func(event dashboardEvent) bool {
+			return event.Kind == "Falha ao apagar mensagem com /del" && event.MessageID == 54
+		}) {
+		t.Fatalf("auditoria incompleta: %+v", events)
 	}
 }
