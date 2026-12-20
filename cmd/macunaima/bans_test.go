@@ -223,3 +223,21 @@ func TestDashboardBanScopeAndRevocation(t *testing.T) {
 		t.Fatalf("revogação inesperada: %+v", members)
 	}
 }
+
+func TestPunishmentDescription(t *testing.T) {
+	for _, tc := range []struct {
+		p    punishment
+		want string
+	}{
+		{punishment{Action: muteMember, Minutes: 15}, "silêncio por 15 minutos"},
+		{punishment{Action: banMember, Minutes: 60, Unit: "hours"}, "banimento por 1 hora"},
+		{punishment{Action: banMember, Minutes: 3 * 24 * 60, Unit: "days"}, "banimento por 3 dias"},
+		{punishment{Action: muteMember, Minutes: 60 * 24 * 60, Unit: "months"}, "silêncio por 2 meses"},
+		{punishment{Action: muteMember, Minutes: 90, Unit: "hours"}, "silêncio por 90 minutos"},
+		{punishment{Action: banMemberPermanently}, "banimento permanente"},
+	} {
+		if got := tc.p.describe(); got != tc.want {
+			t.Errorf("%+v: %q, esperava %q", tc.p, got, tc.want)
+		}
+	}
+}

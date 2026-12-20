@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -63,6 +64,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	var removedMessage string
 	var memberAction string
 	var memberForm url.Values
+	var warningText, warningKeyboardJSON, warningEdit, callbackAnswer string
 	panel := dashboard{
 		store: dashboardStore{db: testDB}, bot: telegramBot{ID: 123, Username: "MacunaimaBot"},
 		csrf: "teste-csrf", basePath: basePath, spamReady: true,
@@ -89,6 +91,24 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				}
 				memberAction = r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 				memberForm = r.PostForm
+				result = "true"
+			case strings.HasSuffix(r.URL.Path, "/sendMessage") && r.FormValue("chat_id") == "-101":
+				warningText, warningKeyboardJSON = r.PostForm.Get("text"), r.PostForm.Get("reply_markup")
+				result = `{"message_id":88}`
+			case strings.HasSuffix(r.URL.Path, "/editMessageText"):
+				if err := r.ParseForm(); err != nil || r.PostForm.Get("chat_id") != "-101" || r.PostForm.Get("message_id") != "88" ||
+					r.PostForm.Has("reply_markup") {
+					t.Errorf("edição de aviso inesperada: %v", r.PostForm)
+				}
+				warningEdit = r.PostForm.Get("text")
+				result = "true"
+			case strings.HasSuffix(r.URL.Path, "/editMessageReplyMarkup"):
+				if r.FormValue("message_id") != "88" || r.FormValue("reply_markup") != `{"inline_keyboard":[]}` {
+					t.Errorf("remoção de botão inesperada: %v", r.PostForm)
+				}
+				result = "true"
+			case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+				callbackAnswer = r.FormValue("text")
 				result = "true"
 			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-303" ||
@@ -358,6 +378,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 	canRestrict = true
 	update.Del("media_debug")
+	update.Set("warning_limit", "1")
 	for i, rule := range []struct {
 		action punishmentAction
 		method string
@@ -406,6 +427,96 @@ func TestDashboardGroupIsolation(t *testing.T) {
 			t.Fatalf("punição %d sem auditoria: %v", rule.action, err)
 		}
 	}
+	update.Set("warning_limit", "2")
+	update.Set("spam_action", strconv.Itoa(int(muteMember)))
+	if response := do("POST", "/groups/-101", update, true); response.Code != 200 {
+		t.Fatalf("salvar limite de avisos: HTTP %d, %s", response.Code, response.Body)
+	}
+	for i, step := range []struct {
+		action, warning string
+	}{
+		{"", "Aviso 1 de 2"}, {"restrictChatMember", ""}, {"", "Aviso 1 de 2"},
+	} {
+		message.ID, message.From.ID, message.From.FirstName = int64(60+i), 456, "Ana <b>"
+		removedMessage, memberAction, warningText = "", "", ""
+		service.moderate(ctx, &message)
+		if removedMessage != strconv.FormatInt(message.ID, 10) || memberAction != step.action ||
+			!strings.Contains(warningText, step.warning) || step.warning == "" && warningText != "" {
+			t.Fatalf("aviso %d: remoção %q, punição %q, aviso %q", i, removedMessage, memberAction, warningText)
+		}
+		if step.warning != "" && (!strings.Contains(warningText, `<a href="tg://user?id=456">Ana &lt;b&gt;</a>`) ||
+			!strings.Contains(warningText, "silêncio por 15 minutos")) {
+			t.Fatalf("texto do aviso: %q", warningText)
+		}
+	}
+	activeWarning := func() (id int64, count int) {
+		t.Helper()
+		err := testDB.QueryRow(ctx, `SELECT COALESCE(max(id), 0), count(*) FROM macunaima_member_warnings
+			WHERE group_id = -101 AND user_id = 456`).Scan(&id, &count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id, count
+	}
+	warningID, count := activeWarning()
+	if count != 1 || warningKeyboardJSON != fmt.Sprintf(`{"inline_keyboard":[[{"callback_data":"warn:%d","text":"Remover aviso"}]]}`, warningID) {
+		t.Fatalf("contagem após a punição: %d, botão %s", count, warningKeyboardJSON)
+	}
+	press := func(userID int64) {
+		t.Helper()
+		callbackAnswer, warningEdit = "", ""
+		service.handleUpdate(ctx, telegramUpdate{CallbackQuery: &telegramCallback{
+			ID: "cb", From: telegramUser{ID: userID, FirstName: "Bia"}, Data: fmt.Sprintf("warn:%d", warningID),
+			Message: &telegramMessage{ID: 88, Chat: telegramChat{ID: -101, Type: "supergroup"}},
+		}})
+	}
+	press(456)
+	if _, count := activeWarning(); count != 1 || !strings.Contains(callbackAnswer, "Somente administradores") {
+		t.Fatalf("membro removeu aviso: %d, %q", count, callbackAnswer)
+	}
+	press(1234)
+	if _, count := activeWarning(); count != 0 || callbackAnswer != "Aviso removido." ||
+		!strings.Contains(warningEdit, "foi removido por") || !strings.Contains(warningEdit, "Avisos atuais: 0 de 2") {
+		t.Fatalf("remoção pelo botão: %d, %q, %q", count, callbackAnswer, warningEdit)
+	}
+	press(1234)
+	if !strings.Contains(callbackAnswer, "já foi removido") {
+		t.Fatalf("segunda remoção: %q", callbackAnswer)
+	}
+
+	message.ID = 70
+	service.moderate(ctx, &message)
+	warningID, count = activeWarning()
+	if body := do("GET", "/warnings", nil, false).Body.String(); count != 1 ||
+		!strings.Contains(body, "Ana &lt;b&gt;") || !strings.Contains(body, "1 de 2 avisos") ||
+		!strings.Contains(body, fmt.Sprintf(`/macunaima/warnings/%d/remove`, warningID)) {
+		t.Fatalf("página de avisos: %d %s", count, body)
+	}
+	if response := do("POST", fmt.Sprintf("/warnings/%d/remove", warningID), url.Values{"csrf": {panel.csrf}}, false); response.Code != http.StatusSeeOther {
+		t.Fatalf("remoção pelo painel: HTTP %d", response.Code)
+	}
+	if _, count := activeWarning(); count != 0 || !strings.Contains(warningEdit, "removido pelo painel") {
+		t.Fatalf("remoção pelo painel: %d, %q", count, warningEdit)
+	}
+	if body := do("GET", "/warnings", nil, false).Body.String(); !strings.Contains(body, "Nenhum aviso ativo.") {
+		t.Fatalf("página de avisos vazia: %s", body)
+	}
+	var audited int
+	if err := testDB.QueryRow(ctx, `SELECT count(*) FROM macunaima_group_events
+		WHERE group_id = -101 AND kind = 'Aviso removido'`).Scan(&audited); err != nil || audited != 2 {
+		t.Fatalf("auditoria das remoções: %d, %v", audited, err)
+	}
+
+	update.Set("spam_action", strconv.Itoa(int(banMemberPermanently)))
+	if response := do("POST", "/groups/-101", update, true); response.Code != 200 {
+		t.Fatalf("salvar banimento permanente: HTTP %d, %s", response.Code, response.Body)
+	}
+	message.ID, memberAction, warningText = 71, "", ""
+	service.moderate(ctx, &message)
+	if _, count := activeWarning(); memberAction != "banChatMember" || warningText != "" || count != 0 {
+		t.Fatalf("banimento permanente passou pelos avisos: %q, %q, %d", memberAction, warningText, count)
+	}
+	message.From.FirstName = ""
 	otherGroup, err := panel.store.settings(ctx, -202)
 	defaultPunishment := punishment{Action: deleteMessage, Minutes: 60}
 	if err != nil || otherGroup.SpamPunishment != defaultPunishment || otherGroup.NudityPunishment != defaultPunishment {

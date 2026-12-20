@@ -81,6 +81,9 @@ type dashboardView struct {
 	BanChanged       bool
 	Bans             []dashboardBan
 	BanSync          []dashboardBanSync
+	WarningPage      bool
+	WarningChanged   bool
+	Warnings         []dashboardWarning
 	dashboardGroups
 }
 
@@ -137,6 +140,8 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("GET /logs", d.logs)
 	mux.HandleFunc("GET /bans", d.bans)
 	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
+	mux.HandleFunc("GET /warnings", d.warnings)
+	mux.HandleFunc("POST /warnings/{id}/remove", d.removeWarning)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
 	mux.HandleFunc("GET /static/captcha.js", dashboardAsset("dashboard/static/captcha.js"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))

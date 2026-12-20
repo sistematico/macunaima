@@ -156,3 +156,18 @@ CREATE OR REPLACE VIEW macunaima_ban_pending AS
     FROM macunaima_ban_desired d FULL JOIN macunaima_ban_sync s USING (group_id, user_id)
     LEFT JOIN macunaima_ban_groups g ON g.group_id = COALESCE(d.group_id, s.group_id)
     WHERE COALESCE(d.until_date, -1) <> COALESCE(s.desired_until, -1) OR s.pending_until IS NOT NULL;
+
+-- Um registro por aviso, para que cada um possa ser removido pelo Telegram ou pelo painel.
+CREATE TABLE IF NOT EXISTS macunaima_member_warnings (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    group_id bigint NOT NULL REFERENCES macunaima_groups (id),
+    user_id bigint NOT NULL,
+    user_name text NOT NULL DEFAULT '',
+    reason text NOT NULL,
+    message_id bigint NOT NULL,
+    notice_message_id bigint NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS macunaima_member_warnings_user
+    ON macunaima_member_warnings (group_id, user_id, id);

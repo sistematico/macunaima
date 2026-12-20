@@ -170,6 +170,8 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 			}
 		}
 		return m.startCaptcha(ctx, update.ID, *update.ChatMember)
+	case update.CallbackQuery != nil && strings.HasPrefix(update.CallbackQuery.Data, warningCallbackPrefix):
+		m.answerWarning(ctx, *update.CallbackQuery)
 	case update.CallbackQuery != nil:
 		m.answerCaptcha(ctx, *update.CallbackQuery)
 	case update.Message != nil:
@@ -276,9 +278,17 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	if len(removals) > 0 && ctx.Err() == nil {
-		m.removeMessage(ctx, group, message, strings.Join(removals, " e "))
+		reason := strings.Join(removals, " e ")
+		m.removeMessage(ctx, group, message, reason)
 		if strongest.Action > deleteMessage && ctx.Err() == nil {
-			m.punishMember(ctx, group, message, member, strongest, punishmentReason)
+			// Banimento permanente pune de imediato; silêncio e banimento temporário passam pelos avisos.
+			warningID, reached := int64(0), true
+			if strongest.Action != banMemberPermanently {
+				warningID, reached = m.warnMember(ctx, group, message, strongest, reason)
+			}
+			if reached && ctx.Err() == nil && m.punishMember(ctx, group, message, member, strongest, punishmentReason) && warningID != 0 {
+				m.clearWarnings(ctx, group, message, warningID)
+			}
 		}
 	}
 	return true
