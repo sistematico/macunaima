@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,7 +20,7 @@ func parseCommand(text, botName string) (command, reason string) {
 		return "", ""
 	}
 	switch name {
-	case "/ban":
+	case "/ban", "/captcha":
 		return name, reason
 	case "/report", "/reportar", "/ping":
 		if reason == "" {
@@ -75,6 +76,11 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 			return false
 		}
 		m.reply(ctx, message, fmt.Sprintf("pong · %d ms", time.Since(started).Milliseconds()))
+	case "/captcha":
+		if !admin {
+			return false
+		}
+		m.captchaCommand(ctx, group, message, reason)
 	}
 	return true
 }
@@ -124,6 +130,38 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		return
 	}
 	m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
+}
+
+func (m moderator) captchaCommand(ctx context.Context, group dashboardGroup, message *telegramMessage, argument string) {
+	if argument == "" {
+		status := "desativado"
+		if group.CaptchaEnabled {
+			status = "ativado"
+		}
+		m.reply(ctx, message, fmt.Sprintf("Captcha %s. Prazo para responder: %s.\nUse /captcha <minutos> para alterar o prazo (1 a %d).",
+			status, captchaMinutes(group.Captcha.TimeoutMinutes), maxCaptchaTimeoutMinutes))
+		return
+	}
+	minutes, err := strconv.Atoi(argument)
+	if err != nil || minutes < 1 || minutes > maxCaptchaTimeoutMinutes {
+		m.reply(ctx, message, fmt.Sprintf("Informe um prazo de 1 a %d minutos. Exemplo: /captcha 10", maxCaptchaTimeoutMinutes))
+		return
+	}
+	author := "administrador anônimo"
+	if message.SenderChat == nil && message.From != nil {
+		author = fmt.Sprintf("administrador %d", message.From.ID)
+	}
+	detail := fmt.Sprintf("Prazo do captcha: %s (/captcha, %s).", captchaMinutes(minutes), author)
+	if err := m.store.setCaptchaTimeout(ctx, group.ID, minutes, detail); err != nil {
+		log.Printf("grupo=%d falha ao alterar o prazo do captcha", group.ID)
+		m.reply(ctx, message, "Não consegui salvar o novo prazo. Tente novamente.")
+		return
+	}
+	reply := fmt.Sprintf("Prazo do captcha definido em %s. Vale para os próximos membros que entrarem.", captchaMinutes(minutes))
+	if !group.CaptchaEnabled {
+		reply += " O captcha está desativado; ative-o no painel."
+	}
+	m.reply(ctx, message, reply)
 }
 
 func (m moderator) reportCommand(ctx context.Context, group dashboardGroup, message *telegramMessage) {

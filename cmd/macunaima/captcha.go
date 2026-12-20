@@ -57,10 +57,20 @@ func (update telegramMemberUpdate) isNewMember(botID int64, now time.Time) bool 
 }
 
 func captchaMinutes(minutes int) string {
-	if minutes == 1 {
-		return "1 minuto"
+	plural := func(n int, singular, plural string) string {
+		if n == 1 {
+			return "1 " + singular
+		}
+		return fmt.Sprintf("%d %s", n, plural)
 	}
-	return fmt.Sprintf("%d minutos", minutes)
+	hours, rest := minutes/60, minutes%60
+	switch {
+	case hours == 0:
+		return plural(rest, "minuto", "minutos")
+	case rest == 0:
+		return plural(hours, "hora", "horas")
+	}
+	return plural(hours, "hora", "horas") + " e " + plural(rest, "minuto", "minutos")
 }
 
 func (m moderator) startCaptcha(ctx context.Context, updateID int64, update telegramMemberUpdate) bool {

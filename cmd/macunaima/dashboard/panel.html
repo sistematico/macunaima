@@ -186,7 +186,7 @@
           </div>
           <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros precisam passar pelo desafio antes de enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
           {{template "captcha-editor" .Group.Captcha}}
-          <label class="setting"><strong>Prazo para responder (minutos)</strong><input class="number" type="number" name="captcha_timeout_minutes" min="1" max="30" value="{{.Group.Captcha.TimeoutMinutes}}" required></label>
+          <label class="setting"><strong>Prazo para responder (minutos)</strong><input class="number" type="number" name="captcha_timeout_minutes" min="1" max="1440" value="{{.Group.Captcha.TimeoutMinutes}}" required></label>
           <label class="setting"><strong>Número de alternativas</strong><input class="number" type="number" name="captcha_choices" min="2" max="6" value="{{.Group.Captcha.Choices}}" required></label>
           <label class="setting"><span><strong>Espera para voltar ao grupo (minutos)</strong><small>Após uma resposta errada ou o fim do prazo.</small></span><input class="number" type="number" name="captcha_reentry_minutes" min="1" max="1440" value="{{.Group.Captcha.ReentryMinutes}}" required></label>
           <label class="setting"><span><strong>Limite de avisos</strong><small>Preferência reservada para uma próxima versão.</small></span><input class="number" type="number" name="warning_limit" min="1" max="10" value="{{.Group.WarningLimit}}" required></label>

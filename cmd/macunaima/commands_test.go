@@ -120,6 +120,10 @@ func TestCommandPermissions(t *testing.T) {
 		{"admin não denuncia", "/report", "administrator", ""},
 		{"dono não denuncia", "/reportar", "creator", ""},
 		{"admin alvo é isento", "/ban infração", "administrator", "Administradores são isentos de banimento."},
+		{"membro não altera captcha", "/captcha 10", "member", ""},
+		{"admin consulta captcha", "/captcha", "administrator", "Captcha desativado. Prazo para responder: 5 minutos."},
+		{"admin informa prazo inválido", "/captcha 1441", "creator", "Informe um prazo de 1 a 1440 minutos."},
+		{"admin informa prazo não numérico", "/captcha dez", "administrator", "Informe um prazo de 1 a 1440 minutos."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const groupID = -100123456
@@ -150,7 +154,9 @@ func TestCommandPermissions(t *testing.T) {
 			target.Chat.ID = groupID
 			message := &telegramMessage{ID: 42, Text: tc.command, From: &telegramUser{ID: 789}, ReplyTo: target}
 			message.Chat.ID, message.Chat.Type = groupID, "supergroup"
-			handled := m.handleCommand(t.Context(), dashboardGroup{ID: groupID}, message, time.Now())
+			group := dashboardGroup{ID: groupID}
+			group.Captcha.TimeoutMinutes = 5
+			handled := m.handleCommand(t.Context(), group, message, time.Now())
 			if handled != (tc.reply != "") || (tc.reply == "" && reply != "") || !strings.HasPrefix(reply, tc.reply) {
 				t.Fatalf("comando tratado=%v, resposta=%q, prefixo esperado=%q", handled, reply, tc.reply)
 			}

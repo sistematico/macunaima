@@ -333,3 +333,81 @@ func TestCaptchaSettingsMigration(t *testing.T) {
 		t.Fatalf("desafio anterior não preservado: %+v, %v", challenge, err)
 	}
 }
+
+func TestCaptchaMinutes(t *testing.T) {
+	for minutes, want := range map[int]string{
+		1: "1 minuto", 30: "30 minutos", 60: "1 hora", 61: "1 hora e 1 minuto",
+		150: "2 horas e 30 minutos", 1440: "24 horas",
+	} {
+		if got := captchaMinutes(minutes); got != want {
+			t.Errorf("captchaMinutes(%d) = %q, esperava %q", minutes, got, want)
+		}
+	}
+}
+
+func TestCaptchaTimeoutCommand(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx := t.Context()
+	// Simula um banco criado quando o prazo máximo era de 30 minutos.
+	if _, err := db.Exec(ctx, `
+		ALTER TABLE macunaima_groups DROP CONSTRAINT macunaima_groups_captcha_timeout_range,
+			ADD CONSTRAINT macunaima_groups_captcha_timeout_minutes_check CHECK (captcha_timeout_minutes BETWEEN 1 AND 30);
+		INSERT INTO macunaima_groups (id, title, captcha_enabled) VALUES (-101, 'Grupo Rio', true), (-102, 'Grupo Sul', true);`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := db.Exec(ctx, dashboardSchema); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := dashboardStore{db: db}
+	if err := store.setCaptchaTimeout(ctx, -101, maxCaptchaTimeoutMinutes+1, ""); err == nil {
+		t.Fatal("o banco aceitou um prazo acima do limite")
+	}
+
+	var replies []string
+	m := moderator{store: store, bot: telegramBot{ID: 123, Username: "MacunaimaBot"},
+		client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			result := `{"message_id":77}`
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/getChatMember"):
+				result = `{"status":"administrator"}`
+			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+				replies = append(replies, r.Form.Get("text"))
+			default:
+				t.Fatalf("método inesperado: %s", r.URL.Path)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":` + result + `}`))}, nil
+		})}}
+	group, err := store.settings(ctx, -101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := &telegramMessage{ID: 42, Text: "/captcha 1440", From: &telegramUser{ID: 789}}
+	message.Chat.ID, message.Chat.Type = -101, "supergroup"
+	if !m.handleCommand(ctx, group, message, time.Now()) || len(replies) != 1 || !strings.Contains(replies[0], "24 horas") {
+		t.Fatalf("comando /captcha não confirmou o novo prazo: %v", replies)
+	}
+	group, err = store.settings(ctx, -101)
+	if err != nil || group.Captcha.TimeoutMinutes != 1440 {
+		t.Fatalf("prazo não gravado: %+v, %v", group.Captcha, err)
+	}
+	other, err := store.settings(ctx, -102)
+	if err != nil || other.Captcha.TimeoutMinutes != 5 {
+		t.Fatalf("prazo vazou para outro grupo: %+v, %v", other.Captcha, err)
+	}
+	events, err := store.events(ctx, -101, 0)
+	if err != nil || len(events) != 1 || events[0].Kind != "settings" ||
+		!strings.Contains(events[0].Detail, "24 horas") || !strings.Contains(events[0].Detail, "administrador 789") {
+		t.Fatalf("alteração ausente da auditoria: %+v, %v", events, err)
+	}
+	if !m.handleCommand(ctx, group, message, time.Now()) {
+		t.Fatal("comando repetido não foi tratado")
+	}
+	if events, err := store.events(ctx, -101, 0); err != nil || len(events) != 1 {
+		t.Fatalf("comando sem mudança gerou auditoria: %+v, %v", events, err)
+	}
+}

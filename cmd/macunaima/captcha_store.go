@@ -71,3 +71,16 @@ func (s dashboardStore) deleteCaptcha(ctx context.Context, c welcomeCaptcha) err
 		WHERE group_id = $1 AND user_id = $2 AND update_id = $3`, c.GroupID, c.UserID, c.UpdateID)
 	return err
 }
+
+// setCaptchaTimeout altera só o prazo do captcha e registra a mudança na auditoria do grupo.
+func (s dashboardStore) setCaptchaTimeout(ctx context.Context, groupID int64, minutes int, detail string) error {
+	_, err := s.db.Exec(ctx, `
+		WITH updated AS (
+			UPDATE macunaima_groups SET captcha_timeout_minutes = $2
+			WHERE id = $1 AND captcha_timeout_minutes <> $2
+			RETURNING id, log_channel_id
+		)
+		INSERT INTO macunaima_group_events (group_id, kind, detail, channel_id)
+		SELECT id, 'settings', $3, log_channel_id FROM updated`, groupID, minutes, detail)
+	return err
+}

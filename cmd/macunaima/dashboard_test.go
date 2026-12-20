@@ -194,7 +194,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		if body := response.Body.String(); response.Code != 200 ||
 			!strings.Contains(body, "Preferências salvas.") ||
 			!strings.Contains(body, `name="media_debug" checked`) ||
-			!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="30" value="12"`) ||
+			!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="1440" value="12"`) ||
 			!strings.Contains(body, `name="captcha_choices" min="2" max="6" value="6"`) ||
 			!strings.Contains(body, `name="captcha_reentry_minutes" min="1" max="1440" value="90"`) ||
 			!strings.Contains(body, `href="/macunaima/groups/-101/logs"`) ||
@@ -211,7 +211,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	other := do("GET", "/groups/-202", nil, false)
 	if body := other.Body.String(); other.Code != 200 ||
 		!strings.Contains(body, `value="3"`) ||
-		!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="30" value="5"`) ||
+		!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="1440" value="5"`) ||
 		!strings.Contains(body, `name="captcha_choices" min="2" max="6" value="4"`) ||
 		!strings.Contains(body, `name="captcha_reentry_minutes" min="1" max="1440" value="1"`) ||
 		!strings.Contains(body, `value="" maxlength="20" pattern="-[0-9]+" placeholder="-1003828517680"`) ||
@@ -434,7 +434,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 
 	for _, field := range []struct{ name, value, message string }{
-		{"captcha_timeout_minutes", "0", "prazo de 1 a 30 minutos"},
+		{"captcha_timeout_minutes", "0", "prazo de 1 a 1440 minutos"},
 		{"captcha_choices", "inválido", "entre 2 e 6 alternativas"},
 		{"captcha_reentry_minutes", "1441", "tempo de espera de 1 a 1440 minutos"},
 	} {

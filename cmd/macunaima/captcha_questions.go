@@ -15,6 +15,8 @@ const (
 	captchaCustom = "custom"
 
 	maxCaptchaQuestions = 10
+
+	maxCaptchaTimeoutMinutes = 1440
 )
 
 type captchaSettings struct {
@@ -38,8 +40,8 @@ type captchaOption struct {
 
 func (s captchaSettings) validate() string {
 	switch {
-	case s.TimeoutMinutes < 1 || s.TimeoutMinutes > 30:
-		return "Informe um prazo de 1 a 30 minutos para responder ao captcha."
+	case s.TimeoutMinutes < 1 || s.TimeoutMinutes > maxCaptchaTimeoutMinutes:
+		return fmt.Sprintf("Informe um prazo de 1 a %d minutos para responder ao captcha.", maxCaptchaTimeoutMinutes)
 	case s.Choices < 2 || s.Choices > 6:
 		return "Informe entre 2 e 6 alternativas para o captcha."
 	case s.ReentryMinutes < 1 || s.ReentryMinutes > 1440:
