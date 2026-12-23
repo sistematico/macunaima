@@ -23,7 +23,7 @@ func parseCommand(text, botName string) (command, reason string) {
 	switch name {
 	case "/ban", "/captcha", "/del", "/apagar":
 		return name, reason
-	case "/report", "/reportar", "/ping":
+	case "/report", "/reportar", "/ping", "/config":
 		if reason == "" {
 			return name, ""
 		}
@@ -72,6 +72,11 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 			return false
 		}
 		m.reportCommand(ctx, group, message)
+	case "/config":
+		if !admin {
+			return false
+		}
+		m.configLink(ctx, message)
 	case "/ping":
 		if !admin {
 			return false

@@ -124,6 +124,8 @@ func TestCommandPermissions(t *testing.T) {
 	for _, tc := range []struct {
 		name, command, status, reply string
 	}{
+		{"admin abre configurações", "/config@MacunaimaBot", "administrator", "🛡 Macunaíma"},
+		{"membro não configura", "/config", "member", ""},
 		{"admin recebe pong", "/ping@macunaimabot", "administrator", "pong · "},
 		{"dono recebe pong", "/ping", "creator", "pong · "},
 		{"membro não recebe pong", "/ping", "member", ""},

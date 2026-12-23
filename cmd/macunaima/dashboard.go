@@ -366,11 +366,7 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
 		settings.Captcha, view.Error = readCaptchaSettings(r.PostForm, group.Captcha)
 		if view.Error == "" {
-			view.Error = d.validateSettings(r.Context(), settings, view.ChannelInput, group.LogChannelID)
-		}
-		if view.Error == "" && (settings.CaptchaEnabled || settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
-			settings.NudityEnabled && settings.NudityPunishment.Action > deleteMessage) {
-			view.Error = d.validateMemberPunishments(r.Context(), group.ID, settings.CaptchaEnabled)
+			view.Error = d.validateGroupSettings(r.Context(), group, settings, view.ChannelInput)
 		}
 		view.Group.groupSettings = *settings
 		switch {
@@ -484,6 +480,17 @@ func captchaAnswerLines(input string) []string {
 		}
 	}
 	return answers
+}
+
+func (d dashboard) validateGroupSettings(ctx context.Context, group dashboardGroup, settings *groupSettings, input string) string {
+	if problem := d.validateSettings(ctx, settings, input, group.LogChannelID); problem != "" {
+		return problem
+	}
+	if settings.CaptchaEnabled || settings.SpamEnabled && settings.SpamPunishment.Action > deleteMessage ||
+		settings.NudityEnabled && settings.NudityPunishment.Action > deleteMessage {
+		return d.validateMemberPunishments(ctx, group.ID, settings.CaptchaEnabled)
+	}
+	return ""
 }
 
 func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {

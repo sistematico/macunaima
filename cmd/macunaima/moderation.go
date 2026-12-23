@@ -15,15 +15,16 @@ import (
 )
 
 type moderator struct {
-	avatars     chan avatarJob
-	store       dashboardStore
-	bot         telegramBot
-	client      *http.Client
-	token       string
-	telegram    telegramEndpoint
-	geminiKey   string
-	geminiQuota geminiQuota
-	python      string
+	configInputs map[int64]configInput
+	avatars      chan avatarJob
+	store        dashboardStore
+	bot          telegramBot
+	client       *http.Client
+	token        string
+	telegram     telegramEndpoint
+	geminiKey    string
+	geminiQuota  geminiQuota
+	python       string
 }
 
 type telegramMember struct {
@@ -99,6 +100,7 @@ func chatParams(id int64) url.Values {
 }
 
 func (m moderator) run(ctx context.Context) {
+	m.configInputs = make(map[int64]configInput)
 	m.avatars = make(chan avatarJob, 32)
 	finished := make(chan struct{})
 	go func() { defer close(finished); m.processAvatars(ctx) }()
@@ -194,10 +196,14 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 			}
 		}
 		return true
+	case update.CallbackQuery != nil && strings.HasPrefix(update.CallbackQuery.Data, "cfg:"):
+		m.configCallback(ctx, *update.CallbackQuery)
 	case update.CallbackQuery != nil && strings.HasPrefix(update.CallbackQuery.Data, warningCallbackPrefix):
 		m.answerWarning(ctx, *update.CallbackQuery)
 	case update.CallbackQuery != nil:
 		m.answerCaptcha(ctx, *update.CallbackQuery)
+	case update.Message != nil && update.Message.Chat.Type == "private":
+		m.configMessage(ctx, update.Message)
 	case update.Message != nil:
 		return m.moderate(ctx, update.Message)
 	case update.EditedMessage != nil:
