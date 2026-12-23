@@ -76,18 +76,18 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 	if inspectLinks && hasLink {
 		instruction += " Considere também os destinos escritos dos links como evidência. A presença de um link por si só não caracteriza spam."
 	}
-	type part struct {
-		Text string `json:"text"`
-	}
+	return m.classify(ctx, instruction, map[string]string{"text": input}, "spam", nil)
+}
+func (m moderator) classify(ctx context.Context, instruction string, part any, field string, avatar *avatarReservation) (bool, error) {
 	payload, err := json.Marshal(map[string]any{
-		"systemInstruction": map[string]any{"parts": []part{{instruction}}},
-		"contents":          []any{map[string]any{"role": "user", "parts": []part{{input}}}},
+		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": instruction}}},
+		"contents":          []any{map[string]any{"role": "user", "parts": []any{part}}},
 		"generationConfig": map[string]any{
 			"responseMimeType": "application/json",
 			"responseJsonSchema": map[string]any{
 				"type":       "object",
-				"properties": map[string]any{"spam": map[string]string{"type": "boolean"}},
-				"required":   []string{"spam"},
+				"properties": map[string]any{field: map[string]string{"type": "boolean"}},
+				"required":   []string{field},
 			},
 			"thinkingConfig": map[string]string{"thinkingLevel": "MINIMAL"},
 		},
@@ -96,7 +96,7 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 		return false, errors.New("falha ao preparar a análise Gemini")
 	}
 
-	resp, err := m.requestGemini(ctx, payload)
+	resp, err := m.requestGemini(ctx, payload, avatar)
 	if err != nil {
 		return false, err
 	}
@@ -124,16 +124,14 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 			result.WriteString(item.Text)
 		}
 	}
-	var verdict struct {
-		Spam *bool `json:"spam"`
-	}
-	if err := json.Unmarshal([]byte(result.String()), &verdict); err != nil || verdict.Spam == nil {
+	var verdict map[string]*bool
+	if err := json.Unmarshal([]byte(result.String()), &verdict); err != nil || verdict[field] == nil {
 		return false, errors.New("a API Gemini não retornou um veredito válido")
 	}
-	return *verdict.Spam, nil
+	return *verdict[field], nil
 }
 
-func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Response, error) {
+func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *avatarReservation) (*http.Response, error) {
 	var lastErr error
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -144,7 +142,7 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Res
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-goog-api-key", m.geminiKey)
-		if err := m.reserveGeminiRequest(ctx); err != nil {
+		if err := m.reserveRequest(ctx, avatar); err != nil {
 			if attempt > 0 && errors.Is(err, errGeminiBudgetExhausted) {
 				return nil, lastErr
 			}
@@ -176,7 +174,7 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Res
 		}
 		// O polling processa as atualizações do Telegram em sequência.
 		delay := max(time.Second, m.geminiQuota.requestInterval, retryAfter)
-		if attempt > 0 || delay > 15*time.Second {
+		if avatar != nil || attempt > 0 || delay > 15*time.Second {
 			return nil, lastErr
 		}
 		pause(ctx, delay)

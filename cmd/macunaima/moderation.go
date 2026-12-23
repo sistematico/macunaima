@@ -15,6 +15,7 @@ import (
 )
 
 type moderator struct {
+	avatars     chan avatarJob
 	store       dashboardStore
 	bot         telegramBot
 	client      *http.Client
@@ -98,6 +99,10 @@ func chatParams(id int64) url.Values {
 }
 
 func (m moderator) run(ctx context.Context) {
+	m.avatars = make(chan avatarJob, 32)
+	finished := make(chan struct{})
+	go func() { defer close(finished); m.processAvatars(ctx) }()
+	defer func() { <-finished }()
 	delivered := make(chan struct{})
 	go func() {
 		defer close(delivered)
@@ -168,7 +173,27 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 				return false
 			}
 		}
-		return m.startCaptcha(ctx, update.ID, *update.ChatMember)
+		if !change.isNewMember(m.bot.ID, time.Now()) {
+			return true
+		}
+		group, err := m.store.settings(ctx, change.Chat.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if change.Chat.Type == "supergroup" && group.CaptchaEnabled && group.LogChannelID != 0 && !m.startCaptcha(ctx, update.ID, *change, group) {
+			return false
+		}
+		if group.AvatarLimit > 0 && m.geminiKey != "" {
+			select {
+			case m.avatars <- avatarJob{group.ID, change.New.User.ID}:
+			default:
+				m.record(ctx, group, 0, "Análise de avatar ignorada", "Fila cheia.")
+			}
+		}
+		return true
 	case update.CallbackQuery != nil && strings.HasPrefix(update.CallbackQuery.Data, warningCallbackPrefix):
 		m.answerWarning(ctx, *update.CallbackQuery)
 	case update.CallbackQuery != nil:

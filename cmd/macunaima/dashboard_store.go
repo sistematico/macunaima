@@ -15,6 +15,7 @@ var dashboardSchema string
 const defaultLogChannelID int64 = -1003828517680
 
 type groupSettings struct {
+	AvatarLimit       int
 	SpamEnabled       bool
 	InspectLinks      bool
 	NudityEnabled     bool
@@ -93,14 +94,14 @@ func (s dashboardStore) settings(ctx context.Context, id int64) (dashboardGroup,
 		SELECT id, title, spam_enabled, inspect_links, nudity_enabled, log_channel_id,
 		       captcha_enabled, warning_limit, spam_action, spam_minutes, nudity_action, nudity_minutes,
 		       media_debug_enabled, spam_duration_unit, nudity_duration_unit,
-		       captcha_timeout_minutes, captcha_choices, captcha_reentry_minutes, captcha_mode, captcha_questions
+		       captcha_timeout_minutes, captcha_choices, captcha_reentry_minutes, captcha_mode, captcha_questions, avatar_limit
 		FROM macunaima_groups WHERE id = $1`, id).
 		Scan(&group.ID, &group.Title, &group.SpamEnabled, &group.InspectLinks, &group.NudityEnabled,
 			&group.LogChannelID, &group.CaptchaEnabled, &group.WarningLimit, &group.SpamPunishment.Action,
 			&group.SpamPunishment.Minutes, &group.NudityPunishment.Action, &group.NudityPunishment.Minutes,
 			&group.MediaDebugEnabled, &group.SpamPunishment.Unit, &group.NudityPunishment.Unit,
 			&group.Captcha.TimeoutMinutes, &group.Captcha.Choices, &group.Captcha.ReentryMinutes,
-			&group.Captcha.Mode, &group.Captcha.Questions)
+			&group.Captcha.Mode, &group.Captcha.Questions, &group.AvatarLimit)
 	return group, err
 }
 
@@ -119,17 +120,17 @@ func (s dashboardStore) save(ctx context.Context, id int64, settings groupSettin
 			    spam_action = $8, spam_minutes = $9, nudity_action = $10, nudity_minutes = $11,
 			    media_debug_enabled = $12, spam_duration_unit = $13, nudity_duration_unit = $14,
 			    captcha_timeout_minutes = $15, captcha_choices = $16, captcha_reentry_minutes = $17,
-			    captcha_mode = $18, captcha_questions = $19
+			    captcha_mode = $18, captcha_questions = $19, avatar_limit = $20
 			FROM previous
 			WHERE g.id = previous.id
 			  AND (g.spam_enabled, g.inspect_links, g.captcha_enabled, g.warning_limit, g.nudity_enabled, g.log_channel_id,
 			       g.spam_action, g.spam_minutes, g.nudity_action, g.nudity_minutes, g.media_debug_enabled,
 			       g.spam_duration_unit, g.nudity_duration_unit,
-			       g.captcha_timeout_minutes, g.captcha_choices, g.captcha_reentry_minutes, g.captcha_mode, g.captcha_questions)
+			       g.captcha_timeout_minutes, g.captcha_choices, g.captcha_reentry_minutes, g.captcha_mode, g.captcha_questions, g.avatar_limit)
 			      IS DISTINCT FROM ($2::boolean, $3::boolean, $4::boolean, $5::smallint,
 			                        $6::boolean, $7::bigint, $8::smallint, $9::integer,
 			                        $10::smallint, $11::integer, $12::boolean, $13::text, $14::text,
-			                        $15::integer, $16::integer, $17::integer, $18::text, $19::jsonb)
+			                        $15::integer, $16::integer, $17::integer, $18::text, $19::jsonb, $20::integer)
 			RETURNING g.id, previous.log_channel_id AS old_channel, g.log_channel_id AS new_channel
 		), queued AS (
 			UPDATE macunaima_group_events e
@@ -144,6 +145,6 @@ func (s dashboardStore) save(ctx context.Context, id int64, settings groupSettin
 		settings.NudityPunishment.Action, settings.NudityPunishment.Minutes, settings.MediaDebugEnabled,
 		settings.SpamPunishment.Unit, settings.NudityPunishment.Unit,
 		settings.Captcha.TimeoutMinutes, settings.Captcha.Choices, settings.Captcha.ReentryMinutes,
-		settings.Captcha.Mode, questions)
+		settings.Captcha.Mode, questions, settings.AvatarLimit)
 	return err
 }

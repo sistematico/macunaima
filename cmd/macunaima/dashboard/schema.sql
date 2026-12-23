@@ -18,6 +18,9 @@ CREATE INDEX IF NOT EXISTS macunaima_group_events_recent
     ON macunaima_group_events (group_id, id DESC);
 
 ALTER TABLE macunaima_groups
+    ADD COLUMN IF NOT EXISTS avatar_limit integer NOT NULL DEFAULT 0 CHECK (avatar_limit BETWEEN 0 AND 100),
+    ADD COLUMN IF NOT EXISTS avatar_day date,
+    ADD COLUMN IF NOT EXISTS avatar_photos text[] NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS nudity_enabled boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS media_debug_enabled boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS log_channel_id bigint CHECK (log_channel_id < 0);

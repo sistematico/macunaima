@@ -12,6 +12,9 @@ import (
 )
 
 func testGroupCommands(t *testing.T, m moderator) {
+	if err := m.store.trackBanGroup(t.Context(), -202, false); err != nil {
+		t.Fatal(err)
+	}
 	var calls []string
 	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
 		if err := r.ParseForm(); err != nil {
@@ -26,6 +29,8 @@ func testGroupCommands(t *testing.T, m moderator) {
 		switch method {
 		case "getChatMember":
 			switch r.Form.Get("user_id") {
+			case "123":
+				result = `{"status":"administrator","can_restrict_members":true}`
 			case "456", "457":
 				result = `{"status":"member"}`
 			case "789":
@@ -42,7 +47,7 @@ func testGroupCommands(t *testing.T, m moderator) {
 			id := r.Form.Get("message_id")
 			calls = append(calls, method+" "+id)
 			switch id {
-			case "43":
+			case "42", "43", "45":
 			case "46":
 				return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
 			default:
@@ -62,6 +67,11 @@ func testGroupCommands(t *testing.T, m moderator) {
 				}
 			case "-202":
 				switch {
+				case strings.Contains(r.Form.Get("text"), "Pessoa banida:"):
+					if r.Form.Get("text") != banNotice(telegramUser{ID: 456}, "spam repetido") || r.Form.Has("reply_parameters") || r.Form.Has("reply_to_message_id") {
+						t.Fatalf("aviso de banimento inesperado: %v", r.Form)
+					}
+					calls[len(calls)-1] += " banimento"
 				case strings.Contains(r.Form.Get("text"), "1 de 2 administradores"):
 					calls[len(calls)-1] += " denúncia"
 				case strings.Contains(r.Form.Get("text"), "O banimento foi confirmado, mas não consegui apagar o comando /ban"):
@@ -90,8 +100,8 @@ func testGroupCommands(t *testing.T, m moderator) {
 	message.ID, message.From.ID, message.Text = 46, 789, "/ban"
 	message.ReplyTo.ID, message.ReplyTo.From.ID = 45, 457
 	m.moderate(t.Context(), &message)
-	want := []string{"banChatMember 456", "deleteMessage 43", "sendMessage 789", "sendMessage 790", "sendMessage -202 denúncia",
-		"banChatMember 457", "deleteMessage 46", "sendMessage -202 /ban"}
+	want := []string{"deleteMessage 42", "banChatMember 456", "deleteMessage 43", "sendMessage -202 banimento", "sendMessage 789", "sendMessage 790", "sendMessage -202 denúncia",
+		"deleteMessage 45", "banChatMember 457", "deleteMessage 46", "sendMessage -202 /ban"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("chamadas=%v, esperava=%v", calls, want)
 	}
@@ -262,5 +272,15 @@ func TestDeleteCommand(t *testing.T) {
 			return event.Kind == "Falha ao apagar mensagem com /del" && event.MessageID == 54
 		}) {
 		t.Fatalf("auditoria incompleta: %+v", events)
+	}
+}
+
+func TestBanNotice(t *testing.T) {
+	got := banNotice(telegramUser{ID: 456, FirstName: "Ana & Bia"}, "<spam>")
+	want := `<b>Banimento permanente</b>
+Pessoa banida: <a href="tg://user?id=456">Ana &amp; Bia</a>
+Motivo: &lt;spam&gt;`
+	if got != want {
+		t.Fatalf("aviso inesperado: %q", got)
 	}
 }

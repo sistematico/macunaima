@@ -50,7 +50,7 @@ func (update telegramMemberUpdate) isNewMember(botID int64, now time.Time) bool 
 	user := update.New.User
 	wasAbsent := update.Old.Status == "left" || update.Old.Status == "kicked" ||
 		update.Old.Status == "restricted" && !update.Old.IsMember
-	return update.Chat.Type == "supergroup" && update.Chat.ID < 0 &&
+	return (update.Chat.Type == "supergroup" || update.Chat.Type == "group") && update.Chat.ID < 0 &&
 		user.ID > 0 && user.ID != botID && !user.IsBot &&
 		wasAbsent && update.New.Status == "member" &&
 		time.Unix(update.Date, 0).After(now.Add(-captchaJoinUpdateMaxAge))
@@ -73,19 +73,7 @@ func captchaMinutes(minutes int) string {
 	return plural(hours, "hora", "horas") + " e " + plural(rest, "minuto", "minutos")
 }
 
-func (m moderator) startCaptcha(ctx context.Context, updateID int64, update telegramMemberUpdate) bool {
-	if !update.isNewMember(m.bot.ID, time.Now()) {
-		return true
-	}
-	group, err := m.store.settings(ctx, update.Chat.ID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (!group.CaptchaEnabled || group.LogChannelID == 0) {
-		return true
-	}
-	if err != nil {
-		log.Printf("grupo=%d falha ao consultar preferências do captcha", update.Chat.ID)
-		return false
-	}
-
+func (m moderator) startCaptcha(ctx context.Context, updateID int64, update telegramMemberUpdate, group dashboardGroup) bool {
 	user := update.New.User
 	previous, err := m.store.captcha(ctx, group.ID, user.ID)
 	if err == nil && previous.UpdateID == updateID {

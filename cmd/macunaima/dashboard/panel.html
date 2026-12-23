@@ -84,7 +84,7 @@
   <p>Use em grupos cadastrados, mesmo com os filtros desligados.</p>
   <dl>
     <dt><code>/ban [motivo opcional]</code></dt>
-    <dd>Administradores podem responder a uma mensagem para banir permanentemente seu autor e apagar as duas mensagens. O motivo fica na auditoria do grupo. Requer um supergrupo e permissões para o bot banir usuários e apagar mensagens.</dd>
+    <dd>Administradores podem responder a uma mensagem para banir permanentemente seu autor e apagar as duas mensagens. Se houver motivo, o bot registra o motivo na auditoria e anuncia no grupo quem foi banido e por quê, sem identificar o administrador. Requer um supergrupo e permissões para o bot banir usuários e apagar mensagens.</dd>
     <dt><code>/warn</code> ou <code>/aviso</code></dt>
     <dd>Comando de aviso manual para administradores. Indisponível nesta versão do bot.</dd>
     <dt><code>/del [mensagem opcional]</code> ou <code>/apagar [mensagem opcional]</code></dt>
@@ -189,6 +189,7 @@
             <input id="log-channel-id" name="log_channel_id" value="{{.ChannelInput}}" maxlength="20" pattern="-[0-9]+" placeholder="{{.DefaultChannelID}}" aria-describedby="log-channel-hint">
             <small id="log-channel-hint">Deixe em branco para usar o canal padrão <code>{{.DefaultChannelID}}</code>. O bot precisa de permissão para publicar no canal.</small>
           </div>
+          <label class="setting"><span><strong>Avatares por dia</strong><small>Use 0 para desligar. Envia a foto de perfil de novos membros ao Gemini para detectar nudez ou conteúdo sexual explícito. Compartilha a cota do anti-spam e apenas registra suspeitas para revisão.</small></span><input class="number" type="number" name="avatar_limit" min="0" max="100" value="{{.Group.AvatarLimit}}" required></label>
           <label class="setting"><span><strong>Captcha de boas-vindas</strong><small>Novos membros precisam passar pelo desafio antes de enviar mensagens. Requer um supergrupo e permissão para banir usuários.</small></span><input class="toggle" type="checkbox" name="captcha" {{if .Group.CaptchaEnabled}}checked{{end}}></label>
           {{template "captcha-editor" .Group.Captcha}}
           <label class="setting"><strong>Prazo para responder (minutos)</strong><input class="number" type="number" name="captcha_timeout_minutes" min="1" max="1440" value="{{.Group.Captcha.TimeoutMinutes}}" required></label>

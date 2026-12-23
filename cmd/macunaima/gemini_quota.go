@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 var errGeminiBudgetExhausted = errors.New("orçamento de requisições Gemini esgotado")
@@ -43,25 +45,46 @@ func geminiLimit(name string, fallback int) (int, error) {
 }
 
 func (m moderator) reserveGeminiRequest(parent context.Context) error {
+	return m.reserveRequest(parent, nil)
+}
+func (m moderator) reserveRequest(parent context.Context, avatar *avatarReservation) error {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
-	tag, err := m.store.db.Exec(ctx, `
-		WITH quota_day AS (SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date AS today)
-		UPDATE macunaima_gemini_quota AS q
-		SET quota_day = today,
-		    requests = CASE WHEN q.quota_day = today THEN q.requests + 1 ELSE 1 END,
-		    next_request_at = now() + make_interval(secs => $1)
-		FROM quota_day
-		WHERE q.singleton AND q.next_request_at <= now() AND (q.quota_day <> today OR q.requests < $2)`,
-		m.geminiQuota.requestInterval.Seconds(), m.geminiQuota.requestsPerDay)
+	var tx pgx.Tx
+	var err error
+	exec := m.store.db.Exec
+	if avatar != nil {
+		tx, err = m.store.db.Begin(ctx)
+		if err != nil {
+			return errors.New("falha ao iniciar reserva de avatar")
+		}
+		defer tx.Rollback(ctx)
+		if err := avatar.reserve(ctx, tx); err != nil {
+			return err
+		}
+		exec = tx.Exec
+	}
+	tag, err := exec(ctx, quotaSQL, m.geminiQuota.requestInterval.Seconds(), m.geminiQuota.requestsPerDay)
 	if err != nil {
 		return errors.New("falha ao reservar uma requisição Gemini no PostgreSQL")
 	}
 	if tag.RowsAffected() == 0 {
 		return errGeminiBudgetExhausted
 	}
+	if tx != nil && tx.Commit(ctx) != nil {
+		return errors.New("falha ao confirmar reserva de avatar")
+	}
 	return nil
 }
+
+const quotaSQL = `
+		WITH quota_day AS (SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date AS today)
+		UPDATE macunaima_gemini_quota AS q
+		SET quota_day = today,
+		    requests = CASE WHEN q.quota_day = today THEN q.requests + 1 ELSE 1 END,
+		    next_request_at = now() + make_interval(secs => $1)
+		FROM quota_day
+		WHERE q.singleton AND q.next_request_at <= now() AND (q.quota_day <> today OR q.requests < $2)`
 
 func geminiRetryAfter(retryAfter string) time.Duration {
 	if seconds, err := strconv.ParseInt(retryAfter, 10, 32); err == nil {

@@ -124,18 +124,43 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		}
 		detail += " · motivo: " + reason
 	}
+	// A remoção independe da permissão de banir e pode falhar sem impedir a punição.
+	if err := m.deleteTelegramMessage(ctx, group.ID, target.ID); err != nil {
+		m.record(ctx, group, target.ID, "Falha ao apagar mensagem com /ban", err.Error())
+	} else {
+		m.recordEvent(ctx, group, target.ID, "Mensagem apagada por administrador", detail, m.removedContent(target))
+	}
 	if !m.punishMember(ctx, group, target, member, punishment{Action: banMemberPermanently}, detail) {
 		m.reply(ctx, message, "Não consegui confirmar o banimento. Confira as permissões do bot e a auditoria do grupo.")
 		return
 	}
 
-	// O Telegram revoga as mensagens do usuário banido em supergrupos.
+	params := chatParams(group.ID)
+	if message.IsTopic && message.ThreadID > 0 {
+		params.Set("message_thread_id", strconv.FormatInt(message.ThreadID, 10))
+	}
 	if err := m.deleteTelegramMessage(ctx, group.ID, message.ID); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao remover o comando /ban", err.Error())
-		m.reply(ctx, message, "O banimento foi confirmado, mas não consegui apagar o comando /ban. Confira se o bot tem permissão para apagar mensagens.")
-		return
+		if err := m.sendMessage(ctx, params, "O banimento foi confirmado, mas não consegui apagar o comando /ban. Confira se o bot tem permissão para apagar mensagens."); err != nil {
+			m.record(ctx, group, message.ID, "Falha ao avisar sobre o comando /ban", err.Error())
+		}
+	} else {
+		m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
 	}
-	m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
+	if reason != "" {
+		params.Set("parse_mode", "HTML")
+		if err := m.sendMessage(ctx, params, banNotice(*target.From, reason)); err != nil {
+			m.record(ctx, group, target.ID, "Falha ao enviar o aviso de banimento", err.Error())
+		}
+	}
+}
+
+func banNotice(user telegramUser, reason string) string {
+	name := strings.TrimSpace(user.FirstName)
+	if name == "" {
+		name = fmt.Sprintf("Usuário %d", user.ID)
+	}
+	return fmt.Sprintf("<b>Banimento permanente</b>\nPessoa banida: <a href=\"tg://user?id=%d\">%s</a>\nMotivo: %s", user.ID, html.EscapeString(name), html.EscapeString(reason))
 }
 
 func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, message *telegramMessage, command, note string) {

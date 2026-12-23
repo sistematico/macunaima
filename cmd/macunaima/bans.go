@@ -50,8 +50,7 @@ func saveLocalBan(ctx context.Context, conn *pgxpool.Conn, groupID, userID, unti
 	return err
 }
 
-func (s dashboardStore) trackBanGroup(ctx context.Context, id int64, eligible bool) error {
-	_, err := s.db.Exec(ctx, `
+const trackBanGroupSQL = `
 		WITH changed AS (
 			INSERT INTO macunaima_ban_groups (group_id, eligible) VALUES ($1, $2)
 			ON CONFLICT (group_id) DO UPDATE SET eligible = EXCLUDED.eligible
@@ -59,7 +58,10 @@ func (s dashboardStore) trackBanGroup(ctx context.Context, id int64, eligible bo
 			RETURNING group_id, eligible
 		)
 		UPDATE macunaima_ban_sync SET desired_until = -2, retry_at = '-infinity'
-		FROM changed WHERE macunaima_ban_sync.group_id = changed.group_id AND changed.eligible`, id, eligible)
+		FROM changed WHERE macunaima_ban_sync.group_id = changed.group_id AND changed.eligible`
+
+func (s dashboardStore) trackBanGroup(ctx context.Context, id int64, eligible bool) error {
+	_, err := s.db.Exec(ctx, trackBanGroupSQL, id, eligible)
 	return err
 }
 
@@ -131,8 +133,27 @@ func (m moderator) syncBan(ctx context.Context, conn *pgxpool.Conn, groupID, use
 		}
 	}()
 
+	// Uma promoção pode ter ocorrido enquanto o bot estava offline.
 	if eligibility != nil && !*eligibility {
-		return errors.New("o bot precisa de permissão para banir neste grupo")
+		if author == nil {
+			return errors.New("o bot precisa de permissão para banir neste grupo")
+		}
+		bot, err := m.chatMember(ctx, groupID, m.bot.ID)
+		if err != nil {
+			return err
+		}
+		if !bot.canBan() {
+			return errors.New("o bot precisa de permissão para banir neste grupo")
+		}
+		if _, err := conn.Exec(ctx, trackBanGroupSQL, groupID, true); err != nil {
+			return err
+		}
+		// O grupo voltou a participar das regras globais.
+		if err := conn.QueryRow(ctx, `
+			SELECT until_date FROM macunaima_ban_desired WHERE group_id = $1 AND user_id = $2`,
+			groupID, userID).Scan(&desired); err != nil {
+			return err
+		}
 	}
 	var member telegramMember
 	if author != nil && state.pending == nil {

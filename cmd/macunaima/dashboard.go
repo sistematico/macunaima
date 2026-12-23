@@ -322,6 +322,13 @@ func (d dashboard) save(w http.ResponseWriter, r *http.Request) {
 		MediaDebugEnabled: r.PostForm.Get("media_debug") == "on",
 		CaptchaEnabled:    r.PostForm.Get("captcha") == "on", WarningLimit: limit,
 	}
+	if value := r.PostForm.Get("avatar_limit"); value != "" {
+		n, parseErr := strconv.Atoi(value)
+		if parseErr != nil {
+			n = -1
+		}
+		settings.AvatarLimit = n
+	}
 	if err != nil {
 		settings.WarningLimit = 0
 	}
@@ -496,6 +503,12 @@ func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings
 		if rule.value.Minutes < 1 || rule.value.Minutes > maxPunishmentMinutes {
 			return fmt.Sprintf("Informe uma duração de 1 minuto a 365 dias para %s. Cada mês equivale a 30 dias.", rule.label)
 		}
+	}
+	if settings.AvatarLimit < 0 || settings.AvatarLimit > 100 {
+		return "Informe de 0 a 100 análises de avatar por dia."
+	}
+	if settings.AvatarLimit > 0 && !d.spamReady {
+		return "Configure GEMINI_API_KEY no serviço do bot para analisar avatares."
 	}
 	if settings.SpamEnabled && !d.spamReady {
 		return "Configure GEMINI_API_KEY no serviço do bot para habilitar o anti-spam."
