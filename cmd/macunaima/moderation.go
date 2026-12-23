@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -446,21 +445,10 @@ func (m moderator) deliverAudit(ctx context.Context) {
 }
 
 func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event groupEvent) error {
-	var body strings.Builder
-	fmt.Fprintf(&body, "%s\nGrupo: %d\nData: %s", auditTitle(event.Kind), groupID, event.CreatedAt.UTC().Format(time.RFC3339))
-	if id != 0 {
-		fmt.Fprintf(&body, "\nEvento: %d", id)
-	}
-	if event.MessageID != 0 {
-		fmt.Fprintf(&body, "\nMensagem: %d", event.MessageID)
-	}
-	if event.Detail != "" {
-		fmt.Fprintf(&body, "\n%s", event.Detail)
-	}
-	if event.DeliveryError != "" {
-		fmt.Fprintf(&body, "\nPublicação reenviada após falha: %s", event.DeliveryError)
-	}
-	return m.sendMessage(ctx, chatParams(event.ChannelID), body.String())
+	params := chatParams(event.ChannelID)
+	params.Set("parse_mode", "HTML")
+	params.Set("link_preview_options", `{"is_disabled":true}`)
+	return m.sendMessage(ctx, params, auditCard(id, groupID, event))
 }
 
 func (m moderator) sendMessage(ctx context.Context, params url.Values, body string) error {

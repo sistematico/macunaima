@@ -67,12 +67,14 @@ func TestGeminiUnavailable(t *testing.T) {
 	db := openDashboardTestDB(t)
 	for _, tc := range []struct {
 		name       string
+		disconnect bool
 		retryAfter string
 		budget     int
 		recover    bool
 		wantCalls  int
 	}{
 		{name: "recuperação", budget: 2, recover: true, wantCalls: 2},
+		{name: "conexão interrompida", disconnect: true, budget: 2, recover: true, wantCalls: 2},
 		{name: "503 persistente", budget: 3, wantCalls: 2},
 		{name: "orçamento esgotado", budget: 1, wantCalls: 1},
 		{name: "espera longa", retryAfter: "60", budget: 2, wantCalls: 1},
@@ -90,6 +92,9 @@ func TestGeminiUnavailable(t *testing.T) {
 				geminiQuota: geminiQuota{requestsPerDay: tc.budget},
 				client: &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
 					calls++
+					if tc.disconnect && calls == 1 {
+						return nil, io.EOF
+					}
 					if tc.recover && calls == 2 {
 						return &http.Response{
 							StatusCode: http.StatusOK,

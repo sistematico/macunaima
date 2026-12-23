@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf16"
 )
@@ -131,7 +134,7 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 }
 
 func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Response, error) {
-	unavailable := errors.New("a API Gemini retornou HTTP 503")
+	var lastErr error
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 			"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
@@ -143,34 +146,65 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte) (*http.Res
 		req.Header.Set("x-goog-api-key", m.geminiKey)
 		if err := m.reserveGeminiRequest(ctx); err != nil {
 			if attempt > 0 && errors.Is(err, errGeminiBudgetExhausted) {
-				return nil, unavailable
+				return nil, lastErr
 			}
 			return nil, err
 		}
+		started := time.Now()
 		resp, err := m.client.Do(req)
+		var retryAfter time.Duration
 		if err != nil {
-			return nil, errors.New("falha ao conectar à API Gemini")
-		}
-		if resp.StatusCode == http.StatusOK {
-			return resp, nil
-		}
-		resp.Body.Close()
-		retryAfter := geminiRetryAfter(resp.Header.Get("Retry-After"))
-		switch resp.StatusCode {
-		case http.StatusTooManyRequests:
-			return nil, m.pauseGeminiRequests(ctx, max(5*time.Minute, retryAfter))
-		case http.StatusServiceUnavailable:
-			delay := max(time.Second, m.geminiQuota.requestInterval, retryAfter)
-			// O polling processa as atualizações do Telegram em sequência.
-			if attempt > 0 || delay > 15*time.Second {
-				return nil, unavailable
+			reason, transient := geminiConnectionFailure(err)
+			lastErr = fmt.Errorf("falha ao conectar à API Gemini (%s, tentativa %d, duração %s)", reason, attempt+1, time.Since(started).Round(time.Millisecond))
+			if !transient || ctx.Err() != nil {
+				return nil, lastErr
 			}
-			pause(ctx, delay)
-			if ctx.Err() != nil {
-				return nil, unavailable
+		} else {
+			if resp.StatusCode == http.StatusOK {
+				return resp, nil
 			}
-		default:
-			return nil, fmt.Errorf("a API Gemini retornou HTTP %d", resp.StatusCode)
+			resp.Body.Close()
+			retryAfter = geminiRetryAfter(resp.Header.Get("Retry-After"))
+			switch resp.StatusCode {
+			case http.StatusTooManyRequests:
+				return nil, m.pauseGeminiRequests(ctx, max(5*time.Minute, retryAfter))
+			case http.StatusServiceUnavailable:
+				lastErr = errors.New("a API Gemini retornou HTTP 503")
+			default:
+				return nil, fmt.Errorf("a API Gemini retornou HTTP %d", resp.StatusCode)
+			}
 		}
+		// O polling processa as atualizações do Telegram em sequência.
+		delay := max(time.Second, m.geminiQuota.requestInterval, retryAfter)
+		if attempt > 0 || delay > 15*time.Second {
+			return nil, lastErr
+		}
+		pause(ctx, delay)
+		if ctx.Err() != nil {
+			return nil, lastErr
+		}
+	}
+}
+
+// Só mensagens fixas podem chegar à auditoria. O erro original pode conter dados sensíveis.
+func geminiConnectionFailure(err error) (string, bool) {
+	var dns *net.DNSError
+	var cert *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "solicitação cancelada", false
+	case errors.As(err, &cert):
+		return "certificado TLS inválido", false
+	case errors.As(err, &dns):
+		return "falha de DNS", dns.IsTimeout || dns.IsTemporary
+	case errors.As(err, &network) && network.Timeout():
+		return "tempo limite excedido", true
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "conexão recusada", true
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.EPIPE):
+		return "conexão interrompida", true
+	default:
+		return "erro de transporte", false
 	}
 }
