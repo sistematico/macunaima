@@ -77,10 +77,19 @@ ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS captcha_timeout_minutes integer NOT NULL DEFAULT 5,
     ADD COLUMN IF NOT EXISTS captcha_choices integer NOT NULL DEFAULT 4 CHECK (captcha_choices BETWEEN 2 AND 6),
     ADD COLUMN IF NOT EXISTS captcha_reentry_minutes integer NOT NULL DEFAULT 1 CHECK (captcha_reentry_minutes BETWEEN 1 AND 1440),
-    ADD COLUMN IF NOT EXISTS captcha_mode text NOT NULL DEFAULT 'math' CHECK (captcha_mode IN ('math', 'code', 'custom')),
+    ADD COLUMN IF NOT EXISTS captcha_mode text NOT NULL DEFAULT 'math',
     ADD COLUMN IF NOT EXISTS captcha_questions jsonb NOT NULL DEFAULT '[]' CHECK (
         jsonb_typeof(captcha_questions) = 'array' AND jsonb_array_length(captcha_questions) <= 10
     );
+
+ALTER TABLE macunaima_groups DROP CONSTRAINT IF EXISTS macunaima_groups_captcha_mode_check;
+
+DO $$
+BEGIN
+    ALTER TABLE macunaima_groups ADD CONSTRAINT macunaima_groups_captcha_modes
+        CHECK (captcha_mode IN ('math', 'code', 'custom', 'grid', 'frequency', 'mixed'));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 -- O prazo do captcha passou de 30 minutos para até 24 horas.
 ALTER TABLE macunaima_groups DROP CONSTRAINT IF EXISTS macunaima_groups_captcha_timeout_minutes_check;

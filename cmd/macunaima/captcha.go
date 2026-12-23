@@ -149,7 +149,10 @@ func (m moderator) publishCaptcha(ctx context.Context, challenge welcomeCaptcha,
 	}
 	var rows [][]button
 	rowSize := len(options)
-	if settings.Mode == captchaCustom {
+	switch settings.Mode {
+	case captchaGrid, captchaFrequency, captchaMixed:
+		rowSize = min(3, len(options))
+	case captchaCustom:
 		rowSize = 1
 	}
 	for i, option := range options {

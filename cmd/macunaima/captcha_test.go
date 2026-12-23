@@ -411,3 +411,64 @@ func TestCaptchaTimeoutCommand(t *testing.T) {
 		t.Fatalf("comando sem mudança gerou auditoria: %+v, %v", events, err)
 	}
 }
+
+func TestEmojiCaptcha(t *testing.T) {
+	for _, mode := range []string{captchaGrid, captchaFrequency, captchaMixed} {
+		for n := 2; n <= 6; n++ {
+			s := captchaSettings{Mode: mode, Choices: n, TimeoutMinutes: 5, ReentryMinutes: 1}
+			if problem := s.validate(); problem != "" {
+				t.Fatal(problem)
+			}
+			for range 100 {
+				prompt, answer, options := s.challenge()
+				lines := strings.Split(prompt, "\n")
+				var want string
+				switch len(lines) {
+				case 4:
+					if mode == captchaFrequency {
+						t.Fatal(prompt)
+					}
+					var row, col int
+					var side string
+					if _, err := fmt.Sscanf(lines[0], "Na %dª linha de cima para baixo, qual é o %dº emoji a partir da %s", &row, &col, &side); err != nil {
+						t.Fatal(err)
+					}
+					if side == "direita?" {
+						col = 4 - col
+					}
+					want = strings.Fields(lines[row])[col-1]
+				case 2:
+					if mode == captchaGrid {
+						t.Fatal(prompt)
+					}
+					var a, b int
+					var unit string
+					if _, err := fmt.Sscanf(lines[0], "Escolha o par nesta ordem: primeiro o emoji que aparece %d %s depois o que aparece %d", &a, &unit, &b); err != nil {
+						t.Fatal(err)
+					}
+					counts := map[string]int{}
+					for _, icon := range strings.Fields(lines[1]) {
+						counts[icon]++
+					}
+					byCount := map[int]string{}
+					for icon, count := range counts {
+						byCount[count] = icon
+					}
+					want = byCount[a] + " " + byCount[b]
+				default:
+					t.Fatal(prompt)
+				}
+				if len(options) != n || answer < 0 || answer >= n || options[answer].Label != want {
+					t.Fatalf("%s: esperado %q, resposta %d em %v", prompt, want, answer, options)
+				}
+				seen := map[string]bool{}
+				for i, opt := range options {
+					if opt.Value != i || seen[opt.Label] {
+						t.Fatal(options)
+					}
+					seen[opt.Label] = true
+				}
+			}
+		}
+	}
+}

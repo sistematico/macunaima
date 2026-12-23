@@ -10,9 +10,12 @@ import (
 )
 
 const (
-	captchaMath   = "math"
-	captchaCode   = "code"
-	captchaCustom = "custom"
+	captchaGrid      = "grid"
+	captchaFrequency = "frequency"
+	captchaMixed     = "mixed"
+	captchaMath      = "math"
+	captchaCode      = "code"
+	captchaCustom    = "custom"
 
 	maxCaptchaQuestions = 10
 
@@ -46,8 +49,13 @@ func (s captchaSettings) validate() string {
 		return "Informe entre 2 e 6 alternativas para o captcha."
 	case s.ReentryMinutes < 1 || s.ReentryMinutes > 1440:
 		return "Informe um tempo de espera de 1 a 1440 minutos para voltar ao grupo."
-	case s.Mode != captchaMath && s.Mode != captchaCode && s.Mode != captchaCustom:
+	}
+	switch s.Mode {
+	case captchaMath, captchaCode, captchaGrid, captchaFrequency, captchaMixed, captchaCustom:
+	default:
 		return "Selecione um tipo válido de captcha."
+	}
+	switch {
 	case s.Mode == captchaCustom && len(s.Questions) == 0:
 		return "Cadastre pelo menos uma pergunta para usar o captcha personalizado."
 	case len(s.Questions) > maxCaptchaQuestions:
@@ -110,15 +118,9 @@ func (s captchaSettings) challenge() (question string, answer int, options []cap
 		for _, index := range rand.Perm(len(q.Wrong))[:s.Choices-1] {
 			labels = append(labels, q.Wrong[index])
 		}
-		rand.Shuffle(len(labels), func(i, j int) { labels[i], labels[j] = labels[j], labels[i] })
-		options = make([]captchaOption, len(labels))
-		for i, label := range labels {
-			options[i] = captchaOption{Label: label, Value: i}
-			if label == correct {
-				answer = i
-			}
-		}
-		return q.Prompt, answer, options
+		return captchaLabels(q.Prompt, labels)
+	case captchaGrid, captchaFrequency, captchaMixed:
+		return emojiCaptcha(s.Mode, s.Choices)
 	case captchaCode:
 		answer = 1000 + rand.IntN(9000)
 		var wrong []int
@@ -153,4 +155,52 @@ func numericCaptchaOptions(answer int, wrong []int, count int) []captchaOption {
 	}
 	rand.Shuffle(len(options), func(i, j int) { options[i], options[j] = options[j], options[i] })
 	return options
+}
+
+// A primeira alternativa é a correta. O callback leva apenas a posição após o sorteio.
+func captchaLabels(prompt string, labels []string) (string, int, []captchaOption) {
+	options := make([]captchaOption, len(labels))
+	var answer int
+	for i, index := range rand.Perm(len(labels)) {
+		options[i] = captchaOption{Label: labels[index], Value: i}
+		if index == 0 {
+			answer = i
+		}
+	}
+	return prompt, answer, options
+}
+
+func emojiCaptcha(mode string, choices int) (string, int, []captchaOption) {
+	icons := []string{"🍎", "🐸", "🚗", "🌙", "🎲", "🍇", "🐳", "🎸", "🌵", "🍕", "🐝", "🔑", "🚀", "🐢", "👑", "🎁"}
+	rand.Shuffle(len(icons), func(i, j int) { icons[i], icons[j] = icons[j], icons[i] })
+	if mode == captchaGrid || (mode == captchaMixed && rand.IntN(2) == 0) {
+		row, col := rand.IntN(3), rand.IntN(3)
+		side := "esquerda"
+		index := row*3 + col
+		if rand.IntN(2) == 0 {
+			side = "direita"
+			index = row*3 + 2 - col
+		}
+		prompt := fmt.Sprintf("Na %dª linha de cima para baixo, qual é o %dº emoji a partir da %s?", row+1, col+1, side)
+		for i := 0; i < 9; i += 3 {
+			prompt += "\n" + strings.Join(icons[i:i+3], "  ")
+		}
+		icons[0], icons[index] = icons[index], icons[0]
+		rand.Shuffle(8, func(i, j int) { icons[i+1], icons[j+1] = icons[j+1], icons[i+1] })
+		return captchaLabels(prompt, icons[:choices])
+	}
+
+	// Cada par ordenado de contagens distintas tem uma única resposta.
+	items := []string{icons[0], icons[1], icons[1], icons[2], icons[2], icons[2]}
+	rand.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
+	pairs := [][2]int{{0, 1}, {0, 2}, {1, 0}, {1, 2}, {2, 0}, {2, 1}}
+	rand.Shuffle(len(pairs), func(i, j int) { pairs[i], pairs[j] = pairs[j], pairs[i] })
+	labels := make([]string, choices)
+	for i, pair := range pairs[:choices] {
+		labels[i] = icons[pair[0]] + " " + icons[pair[1]]
+	}
+	counts := []string{"1 vez", "2 vezes", "3 vezes"}
+	first, second := pairs[0][0], pairs[0][1]
+	prompt := fmt.Sprintf("Escolha o par nesta ordem: primeiro o emoji que aparece %s, depois o que aparece %s.\n%s", counts[first], counts[second], strings.Join(items, " "))
+	return captchaLabels(prompt, labels)
 }

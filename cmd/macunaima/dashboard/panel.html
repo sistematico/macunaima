@@ -215,6 +215,9 @@
   <select id="captcha-mode" name="captcha_mode">
     <option value="math" {{if eq .Mode "math"}}selected{{end}}>Soma automática</option>
     <option value="code" {{if eq .Mode "code"}}selected{{end}}>Código numérico</option>
+    <option value="grid" {{if eq .Mode "grid"}}selected{{end}}>Mapa de emojis</option>
+    <option value="frequency" {{if eq .Mode "frequency"}}selected{{end}}>Contagem de emojis</option>
+    <option value="mixed" {{if eq .Mode "mixed"}}selected{{end}}>Misto (mapa ou contagem)</option>
     <option value="custom" {{if eq .Mode "custom"}}selected{{end}}>Perguntas personalizadas</option>
   </select>
   <details class="captcha-editor" data-max-questions="{{maxCaptchaQuestions}}" {{if eq .Mode "custom"}}open{{end}}>
