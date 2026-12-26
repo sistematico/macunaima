@@ -17,6 +17,7 @@ import (
 type moderator struct {
 	configInputs map[int64]configInput
 	avatars      chan avatarJob
+	bursts       map[burstKey]*spamBurst
 	store        dashboardStore
 	bot          telegramBot
 	client       *http.Client
@@ -93,6 +94,22 @@ type telegramMessage struct {
 	VideoNote       *telegramFile    `json:"video_note"`
 	Animation       *telegramFile    `json:"animation"`
 	Document        *telegramFile    `json:"document"`
+	ExternalReply   json.RawMessage  `json:"external_reply"`
+	Quote           struct {
+		Text string `json:"text"`
+	} `json:"quote"`
+	Poll *struct {
+		Question string `json:"question"`
+		Options  []struct {
+			Text string `json:"text"`
+		} `json:"options"`
+	} `json:"poll"`
+	ReplyMarkup struct {
+		InlineKeyboard [][]struct {
+			Text string `json:"text"`
+			URL  string `json:"url"`
+		} `json:"inline_keyboard"`
+	} `json:"reply_markup"`
 }
 
 func chatParams(id int64) url.Values {
@@ -102,6 +119,7 @@ func chatParams(id int64) url.Values {
 func (m moderator) run(ctx context.Context) {
 	m.configInputs = make(map[int64]configInput)
 	m.avatars = make(chan avatarJob, 32)
+	m.bursts = make(map[burstKey]*spamBurst)
 	finished := make(chan struct{})
 	go func() { defer close(finished); m.processAvatars(ctx) }()
 	defer func() { <-finished }()
@@ -130,6 +148,12 @@ func (m moderator) run(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		sweepIfDue()
+		// Com análises pendentes, um polling mais curto evita que o spam fique visível por muito tempo.
+		if m.flushBursts(ctx, time.Now()) {
+			params.Set("timeout", "2")
+		} else {
+			params.Set("timeout", "10")
+		}
 		var updates []telegramUpdate
 		if err := m.telegram.get(ctx, &poller, m.token, "getUpdates", params, &updates); err != nil {
 			if ctx.Err() == nil {
@@ -267,20 +291,19 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	var strongest punishment
 	var punishmentReason string
 	if checkSpam && canPunish {
-		spam, err := m.detectSpam(ctx, input, group.InspectLinks, hasLink)
-		switch {
-		case errors.Is(err, errGeminiBudgetExhausted):
-			// O orçamento é compartilhado e pode deixar várias mensagens sem análise.
-		case err != nil:
-			m.record(ctx, group, message.ID, "Falha na análise de spam", err.Error())
-		case spam:
+		now := time.Now()
+		burst := m.addToBurst(message, input, hasLink, now)
+		if isFragment(input, hasLink) {
+			// Textos curtos esperam a continuação, para gastar uma só requisição com a sequência.
+			if burst.dueAt.IsZero() {
+				burst.dueAt = now.Add(burstDelay)
+			}
+		} else if m.analyzeBurst(ctx, group, burst) {
+			m.removeBurst(ctx, group, burst, burstKey{message.Chat.ID, message.From.ID}, message.ID)
 			if group.SpamPunishment.Action >= deleteMessage {
 				removals = append(removals, "spam")
 				strongest, punishmentReason = group.SpamPunishment, "spam"
 			}
-			m.record(ctx, group, message.ID, "Spam detectado", "")
-		default:
-			m.record(ctx, group, message.ID, "Análise de spam concluída", "Nenhum spam detectado.")
 		}
 	}
 	if checkMedia {
@@ -308,20 +331,27 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		}
 	}
 	if len(removals) > 0 && ctx.Err() == nil {
-		reason := strings.Join(removals, " e ")
-		m.removeMessage(ctx, group, message, reason)
-		if strongest.Action > deleteMessage && ctx.Err() == nil {
-			// Banimento permanente pune de imediato; silêncio e banimento temporário passam pelos avisos.
-			warningID, reached := int64(0), true
-			if strongest.Action != banMemberPermanently {
-				warningID, reached = m.warnMember(ctx, group, message, strongest, reason)
-			}
-			if reached && ctx.Err() == nil && m.punishMember(ctx, group, message, member, strongest, punishmentReason) && warningID != 0 {
-				m.clearWarnings(ctx, group, message, warningID)
-			}
-		}
+		m.forgetBurstMessage(message)
+		m.enforce(ctx, group, message, member, removals, strongest, punishmentReason)
 	}
 	return true
+}
+
+// enforce apaga a mensagem e aplica o aviso ou a punição mais forte entre os filtros.
+func (m moderator) enforce(ctx context.Context, group dashboardGroup, message *telegramMessage, member telegramMember, removals []string, p punishment, violation string) {
+	reason := strings.Join(removals, " e ")
+	m.removeMessage(ctx, group, message, reason)
+	if p.Action <= deleteMessage || ctx.Err() != nil {
+		return
+	}
+	// Banimento permanente pune de imediato; silêncio e banimento temporário passam pelos avisos.
+	warningID, reached := int64(0), true
+	if p.Action != banMemberPermanently {
+		warningID, reached = m.warnMember(ctx, group, message, p, reason)
+	}
+	if reached && ctx.Err() == nil && m.punishMember(ctx, group, message, member, p, violation) && warningID != 0 {
+		m.clearWarnings(ctx, group, message, warningID)
+	}
 }
 
 func (m moderator) moderationAuthor(ctx context.Context, group dashboardGroup, message *telegramMessage) (telegramMember, bool) {
@@ -369,6 +399,9 @@ func (m moderator) removedContent(message *telegramMessage) string {
 	content := message.Text
 	if content == "" {
 		content = message.Caption
+	}
+	if content == "" && message.Poll != nil {
+		content = message.Poll.Question
 	}
 	if content == "" {
 		if _, mediaType := message.media(); mediaType != "" {

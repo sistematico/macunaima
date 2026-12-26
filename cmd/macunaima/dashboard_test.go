@@ -262,7 +262,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 
 	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste",
-		geminiQuota: geminiQuota{requestsPerDay: 100}}
+		geminiQuota: geminiQuota{requestsPerDay: 100}, bursts: make(map[burstKey]*spamBurst)}
 	var message telegramMessage
 	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Promoção <b>spam</b>\ncredencial teste"}`), &message); err != nil {
 		t.Fatal(err)
