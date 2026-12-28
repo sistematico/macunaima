@@ -17,6 +17,7 @@ import (
 type moderator struct {
 	configInputs map[int64]configInput
 	avatars      chan avatarJob
+	roles        chan telegramMessage
 	bursts       map[burstKey]*spamBurst
 	store        dashboardStore
 	bot          telegramBot
@@ -49,9 +50,12 @@ type telegramUser struct {
 	ID        int64  `json:"id"`
 	IsBot     bool   `json:"is_bot"`
 	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
 }
 
 type telegramChat struct {
+	Title    string `json:"title"`
 	Username string `json:"username"`
 	ID       int64  `json:"id"`
 	Type     string `json:"type"`
@@ -75,15 +79,13 @@ type telegramUpdate struct {
 }
 
 type telegramMessage struct {
-	ID            int64            `json:"message_id"`
-	Chat          telegramChat     `json:"chat"`
-	From          *telegramUser    `json:"from"`
-	ReplyTo       *telegramMessage `json:"reply_to_message"`
-	EditDate      int64            `json:"edit_date"`
-	ForwardOrigin json.RawMessage  `json:"forward_origin"`
-	SenderChat    *struct {
-		ID int64 `json:"id"`
-	} `json:"sender_chat"`
+	ID              int64            `json:"message_id"`
+	Chat            telegramChat     `json:"chat"`
+	From            *telegramUser    `json:"from"`
+	ReplyTo         *telegramMessage `json:"reply_to_message"`
+	EditDate        int64            `json:"edit_date"`
+	ForwardOrigin   json.RawMessage  `json:"forward_origin"`
+	SenderChat      *telegramChat    `json:"sender_chat"`
 	ThreadID        int64            `json:"message_thread_id"`
 	IsTopic         bool             `json:"is_topic_message"`
 	Text            string           `json:"text"`
@@ -120,6 +122,10 @@ func chatParams(id int64) url.Values {
 func (m moderator) run(ctx context.Context) {
 	m.configInputs = make(map[int64]configInput)
 	m.avatars = make(chan avatarJob, 32)
+	m.roles = make(chan telegramMessage, 4)
+	rolesDone := make(chan struct{})
+	go func() { defer close(rolesDone); m.processRoles(ctx) }()
+	defer func() { <-rolesDone }()
 	m.bursts = make(map[burstKey]*spamBurst)
 	finished := make(chan struct{})
 	go func() { defer close(finished); m.processAvatars(ctx) }()
@@ -404,14 +410,14 @@ func (m moderator) chatMember(ctx context.Context, groupID, userID int64) (teleg
 
 func (m moderator) removeMessage(ctx context.Context, group dashboardGroup, message *telegramMessage, detail string) {
 	messageID := message.ID
-	if !m.record(ctx, group, messageID, "Tentativa de remoção", detail) {
+	if !m.recordAction(ctx, group, message, "Tentativa de remoção", detail) {
 		return
 	}
 	if err := m.deleteTelegramMessage(ctx, group.ID, messageID); err != nil {
-		m.record(ctx, group, messageID, "Falha ao remover mensagem", err.Error())
+		m.recordAction(ctx, group, message, "Falha ao remover mensagem", err.Error())
 		return
 	}
-	m.recordEvent(ctx, group, messageID, "Mensagem removida", detail, m.removedContent(message))
+	m.recordAction(ctx, group, message, "Mensagem removida", detail)
 }
 
 func (m moderator) removedContent(message *telegramMessage) string {
@@ -455,16 +461,36 @@ func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID
 }
 
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {
-	return m.recordEvent(parent, group, messageID, kind, detail, "")
+	return m.recordEvent(parent, group, messageID, kind, detail, "", "")
 }
 
-func (m moderator) recordEvent(parent context.Context, group dashboardGroup, messageID int64, kind, detail, removedContent string) bool {
+func (m moderator) auditAuthor(message *telegramMessage) string {
+	var name, username string
+	var id int64
+	if chat := message.SenderChat; chat != nil {
+		name, username, id = chat.Title, chat.Username, chat.ID
+	} else if user := message.From; user != nil {
+		name, username, id = strings.TrimSpace(user.FirstName+" "+user.LastName), user.Username, user.ID
+	} else {
+		return "Desconhecido"
+	}
+	if username != "" {
+		name += " @" + username
+	}
+	return strings.ReplaceAll(m.redactCredentials(strings.TrimSpace(name+" (ID "+strconv.FormatInt(id, 10)+")")), "\x00", "�")
+}
+
+func (m moderator) recordAction(ctx context.Context, group dashboardGroup, message *telegramMessage, kind, detail string) bool {
+	return m.recordEvent(ctx, group, message.ID, kind, detail, m.auditAuthor(message), m.removedContent(message))
+}
+
+func (m moderator) recordEvent(parent context.Context, group dashboardGroup, messageID int64, kind, detail, author, removedContent string) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
 	defer cancel()
 	_, err := m.store.db.Exec(ctx, `
-		INSERT INTO macunaima_group_events (group_id, kind, detail, message_id, channel_id, removed_content)
-		VALUES ($1, $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0), $6)`,
-		group.ID, kind, detail, messageID, group.LogChannelID, removedContent)
+		INSERT INTO macunaima_group_events (group_id, kind, detail, message_id, channel_id, affected_author, removed_content)
+		VALUES ($1, $2, $3, NULLIF($4::bigint, 0), NULLIF($5::bigint, 0), $6, $7)`,
+		group.ID, kind, detail, messageID, group.LogChannelID, author, removedContent)
 	if err == nil {
 		return true
 	}
@@ -474,7 +500,7 @@ func (m moderator) recordEvent(parent context.Context, group dashboardGroup, mes
 	}
 	fallback, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer stop()
-	event := groupEvent{Kind: kind, Detail: detail, MessageID: messageID, ChannelID: group.LogChannelID, CreatedAt: time.Now()}
+	event := groupEvent{AffectedAuthor: author, RemovedContent: removedContent, Kind: kind, Detail: detail, MessageID: messageID, ChannelID: group.LogChannelID, CreatedAt: time.Now()}
 	if err := m.sendAudit(fallback, 0, group.ID, event); err != nil {
 		log.Printf("grupo=%d mensagem=%d falha ao publicar a auditoria: %v", group.ID, messageID, err)
 		return false
@@ -488,11 +514,11 @@ func (m moderator) deliverAudit(ctx context.Context) {
 		var id, groupID int64
 		query, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := m.store.db.QueryRow(query, `
-			SELECT id, group_id, channel_id, COALESCE(message_id, 0), kind, detail, created_at, delivery_error
+			SELECT id, group_id, channel_id, COALESCE(message_id, 0), kind, detail, created_at, delivery_error, affected_author, removed_content
 			FROM macunaima_group_events
 			WHERE channel_id IS NOT NULL AND delivered_at IS NULL AND next_attempt_at <= now()
 			ORDER BY next_attempt_at, id LIMIT 1`).Scan(&id, &groupID, &event.ChannelID,
-			&event.MessageID, &event.Kind, &event.Detail, &event.CreatedAt, &event.DeliveryError)
+			&event.MessageID, &event.Kind, &event.Detail, &event.CreatedAt, &event.DeliveryError, &event.AffectedAuthor, &event.RemovedContent)
 		cancel()
 		if err != nil {
 			if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
@@ -531,7 +557,12 @@ func (m moderator) sendAudit(ctx context.Context, id, groupID int64, event group
 	params := chatParams(event.ChannelID)
 	params.Set("parse_mode", "HTML")
 	params.Set("link_preview_options", `{"is_disabled":true}`)
-	return m.sendMessage(ctx, params, auditCard(id, groupID, event))
+	for _, card := range auditCards(id, groupID, event) {
+		if err := m.sendMessage(ctx, params, card); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m moderator) sendMessage(ctx context.Context, params url.Values, body string) error {

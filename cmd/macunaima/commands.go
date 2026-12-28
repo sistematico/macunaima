@@ -23,7 +23,7 @@ func parseCommand(text, botName string) (command, reason string) {
 	switch name {
 	case "/ban", "/captcha", "/del", "/apagar":
 		return name, reason
-	case "/report", "/reportar", "/ping", "/config":
+	case "/report", "/reportar", "/ping", "/config", "/role":
 		if reason == "" {
 			return name, ""
 		}
@@ -77,6 +77,8 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 			return false
 		}
 		m.configLink(ctx, message)
+	case "/role":
+		m.roleCommand(ctx, message)
 	case "/ping":
 		if !admin {
 			return false
@@ -131,9 +133,9 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 	}
 	// A remoção independe da permissão de banir e pode falhar sem impedir a punição.
 	if err := m.deleteTelegramMessage(ctx, group.ID, target.ID); err != nil {
-		m.record(ctx, group, target.ID, "Falha ao apagar mensagem com /ban", err.Error())
+		m.recordAction(ctx, group, target, "Falha ao apagar mensagem com /ban", err.Error())
 	} else {
-		m.recordEvent(ctx, group, target.ID, "Mensagem apagada por administrador", detail, m.removedContent(target))
+		m.recordAction(ctx, group, target, "Mensagem apagada por administrador", detail)
 	}
 	if !m.punishMember(ctx, group, target, member, punishment{Action: banMemberPermanently}, detail) {
 		m.reply(ctx, message, "Não consegui confirmar o banimento. Confira as permissões do bot e a auditoria do grupo.")
@@ -150,7 +152,7 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 			m.record(ctx, group, message.ID, "Falha ao avisar sobre o comando /ban", err.Error())
 		}
 	} else {
-		m.recordEvent(ctx, group, message.ID, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID), m.removedContent(message))
+		m.recordAction(ctx, group, message, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID))
 	}
 	if reason != "" {
 		params.Set("parse_mode", "HTML")
@@ -202,7 +204,7 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 	}
 
 	if err := m.deleteTelegramMessage(ctx, group.ID, target.ID); err != nil {
-		m.record(ctx, group, target.ID, "Falha ao apagar mensagem com "+command, err.Error())
+		m.recordAction(ctx, group, target, "Falha ao apagar mensagem com "+command, err.Error())
 		m.reply(ctx, message, "Não consegui apagar a mensagem. Confira se o bot tem permissão para apagar mensagens.")
 		return
 	}
@@ -214,7 +216,7 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 		}
 		detail += " · aviso: " + note
 	}
-	m.recordEvent(ctx, group, target.ID, "Mensagem apagada por administrador", detail, m.removedContent(target))
+	m.recordAction(ctx, group, target, "Mensagem apagada por administrador", detail)
 	if err := m.deleteTelegramMessage(ctx, group.ID, message.ID); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao remover o comando "+command, err.Error())
 	}

@@ -168,9 +168,7 @@ func testAdminMediaDebug(t *testing.T, m moderator) {
 	message.Chat.ID, message.Chat.Type = -101, "supergroup"
 	m.moderate(t.Context(), &message)
 	message.ID = 46
-	message.SenderChat = &struct {
-		ID int64 `json:"id"`
-	}{ID: -101}
+	message.SenderChat = &telegramChat{ID: -101}
 	m.moderate(t.Context(), &message)
 	if analyzed != 2 || notified != 2 {
 		t.Fatalf("mídias analisadas=%d, notificações=%d, esperava 2 de cada", analyzed, notified)

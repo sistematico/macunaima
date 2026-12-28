@@ -44,13 +44,15 @@ type dashboardGroups struct {
 }
 
 type groupEvent struct {
-	Kind          string
-	Detail        string
-	MessageID     int64
-	ChannelID     int64
-	Delivered     bool
-	DeliveryError string
-	CreatedAt     time.Time
+	AffectedAuthor string
+	RemovedContent string
+	Kind           string
+	Detail         string
+	MessageID      int64
+	ChannelID      int64
+	Delivered      bool
+	DeliveryError  string
+	CreatedAt      time.Time
 }
 
 type dashboardStore struct {

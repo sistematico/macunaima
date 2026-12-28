@@ -37,9 +37,10 @@
       {{end}}
       {{if .Detail}}<small>{{.Detail}}</small>{{end}}
       {{if and .ChannelID .DeliveryError}}<small class="event-delivery-detail">{{.DeliveryError}}</small>{{end}}
+      {{if .AffectedAuthor}}<small>Autor: <bdi>{{.AffectedAuthor}}</bdi></small>{{end}}
       {{if .RemovedContent}}
       <figure class="removed-message">
-        <figcaption>Conteúdo removido</figcaption>
+        <figcaption>Mensagem original</figcaption>
         <blockquote dir="auto">{{.RemovedContent}}</blockquote>
       </figure>
       {{else if and $.Group.ID (or (eq .Kind "Mensagem removida") (eq .Kind "Comando /ban removido"))}}

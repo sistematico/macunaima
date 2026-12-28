@@ -12,7 +12,7 @@ O código, os testes e os recursos incorporados ao binário ficam em `cmd/macuna
 
 O painel usa Go 1.25, PostgreSQL e HTMX 4.0.2. Ele permite buscar grupos por nome ou ID e configurar os filtros. Nas preferências de cada grupo, abra **Logs do grupo** para consultar seu histórico de auditoria. No menu do painel, **Logs globais** reúne os eventos de todos os grupos e identifica a origem de cada registro. As duas páginas exibem 20 eventos por vez. O bot aplica as preferências salvas às próximas mensagens e usa o PostgreSQL para manter o histórico e a fila de entrega dos logs. [HTMX 4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
 
-Em **Logs do grupo**, as novas remoções confirmadas pelo bot incluem o texto ou a legenda da mensagem. Mídias sem legenda aparecem identificadas pelo tipo quando disponível. O conteúdo fica restrito a essa página do painel.
+O canal de logs do Telegram, **Logs do grupo** e **Logs globais** exibem o nome, o @usuário (quando disponível), o ID do autor e a mensagem original em novas remoções, avisos, silenciamentos e banimentos motivados por mensagens. O registro inclui o texto, a legenda ou a pergunta da enquete. Mídias sem legenda aparecem pelo tipo, sem anexo. Quem tem acesso ao canal ou aos logs globais também pode ler mensagens apagadas.
 
 1. Instale o Make, o Podman e um provedor do Compose, como `podman-compose`. Se o projeto ainda estiver sem um arquivo `.env`, use `.env.example` como ponto de partida. [Documentação do Podman Compose](https://docs.podman.io/en/latest/markdown/podman-compose.1.html)
 2. Preencha `BOT_TOKEN` e defina senhas diferentes para `DASHBOARD_PASSWORD` e `POSTGRES_PASSWORD`. Para ativar o anti-spam, preencha também `GEMINI_API_KEY` com uma chave do Google AI Studio. O nome de usuário do painel usa `admin` por padrão.
@@ -62,7 +62,14 @@ Use os comandos em grupos cadastrados no painel, mesmo com os filtros desligados
 - **`/report` ou `/reportar`**. Membros sem cargo de administrador podem avisar os administradores do grupo no privado. Responda à mensagem que deseja denunciar para incluí-la como referência. O bot confirma no grupo quantos administradores receberam o aviso. Para receber denúncias, cada administrador precisa iniciar uma conversa privada com o bot. [Limites de conversas privadas do Telegram](https://core.telegram.org/bots#how-are-bots-different-from-humans)
 - **`/del [mensagem opcional]` ou `/apagar [mensagem opcional]`**. Administradores podem responder a uma mensagem para apagá-la. O bot apaga a mensagem alvo e o comando. Sem texto, a remoção é silenciosa. Com texto, o bot publica no grupo um aviso que menciona o autor e repete o texto informado. A remoção, o conteúdo removido e o aviso ficam na auditoria do grupo. O bot precisa de permissão para apagar mensagens. Mensagens de administradores, inclusive anônimos, são isentas.
 - **`/captcha [minutos]`**. Administradores consultam o estado do captcha e o prazo atual ou definem um novo prazo para responder, de 1 a 1440 minutos (por exemplo, `/captcha 60`). O valor é o mesmo do painel, vale para os próximos desafios do grupo e fica registrado na auditoria.
+- **`/role` (rolê)**. Membros e administradores podem consultar a agenda de hoje no horário da cidade do grupo. O bot prioriza o endereço público no formato cidade_UF (por exemplo, `@campo_grande_ms` para Campo Grande/MS). Também procura o município e o estado no nome e na descrição. Em caso de homônimos, inclua a UF. Sem localização clara ou atrações com fonte, o bot avisa no grupo.
 - **`/ping`**. Administradores recebem `pong` com o tempo de processamento em milissegundos até o envio da resposta.
+
+### Agenda regional
+
+O `/role` busca em portais regionais e agendas oficiais shows, festas, feiras, peças, stand-up e outros eventos abertos ao público. Para filmes em cartaz e participações anunciadas de celebridades em eventos públicos, aceita também cidades da mesma região geográfica imediata do IBGE. Cada opção traz município e fonte. Confira a programação no link antes de sair.
+
+A identificação é local. O arquivo `cmd/macunaima/municipios.tsv` reúne sigla e nome da UF, município e código da região imediata da [API de Localidades do IBGE](https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado). A consulta envia ao Gemini apenas a cidade, a UF e a data junto com as instruções de pesquisa. Requer `GEMINI_API_KEY` com acesso à [Pesquisa Google no Gemini](https://ai.google.dev/gemini-api/docs/google-search) e compartilha o orçamento global de requisições com a moderação. O bot guarda a resposta em memória por até 30 minutos por grupo, município e dia. Se a consulta falhar, o bot avisa que a agenda está indisponível.
 
 ## Moderação e auditoria
 

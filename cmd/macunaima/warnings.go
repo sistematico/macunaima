@@ -42,17 +42,17 @@ func (m moderator) warnMember(ctx context.Context, group dashboardGroup, message
 		FROM added`, group.ID, message.From.ID, name, reason, message.ID).Scan(&id, &warnings)
 	cancel()
 	if err != nil {
-		m.record(ctx, group, message.ID, "Falha ao registrar aviso", "Punição não aplicada.")
+		m.recordAction(ctx, group, message, "Falha ao registrar aviso", "Punição não aplicada.")
 		return 0, false
 	}
 	detail := fmt.Sprintf("Usuário %d · %s · aviso %d de %d", message.From.ID, reason, warnings, limit)
 	if warnings >= limit {
 		if limit > 1 {
-			m.record(ctx, group, message.ID, "Limite de avisos atingido", detail)
+			m.recordAction(ctx, group, message, "Limite de avisos atingido", detail)
 		}
 		return id, true
 	}
-	m.record(ctx, group, message.ID, "Aviso registrado", detail)
+	m.recordAction(ctx, group, message, "Aviso registrado", detail)
 
 	params := chatParams(group.ID)
 	params.Set("parse_mode", "HTML")
@@ -64,7 +64,7 @@ func (m moderator) warnMember(ctx context.Context, group dashboardGroup, message
 		warningMention(message.From.ID, name), html.EscapeString(reason), warnings, limit, limit, p.describe())
 	notice, err := m.postMessage(ctx, params, body)
 	if err != nil {
-		m.record(ctx, group, message.ID, "Falha ao enviar aviso", err.Error())
+		m.recordAction(ctx, group, message, "Falha ao enviar aviso", err.Error())
 		return id, false
 	}
 	dbCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -81,7 +81,7 @@ func (m moderator) clearWarnings(ctx context.Context, group dashboardGroup, mess
 	defer cancel()
 	if _, err := m.store.db.Exec(dbCtx, `DELETE FROM macunaima_member_warnings WHERE group_id = $1 AND user_id = $2 AND id <= $3`,
 		group.ID, message.From.ID, lastID); err != nil {
-		m.record(ctx, group, message.ID, "Falha ao zerar avisos", "Os avisos do autor continuam registrados.")
+		m.recordAction(ctx, group, message, "Falha ao zerar avisos", "Os avisos do autor continuam registrados.")
 	}
 }
 

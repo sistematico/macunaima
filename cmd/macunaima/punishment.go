@@ -55,11 +55,11 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 		return false
 	}
 	if message.Chat.Type != "supergroup" {
-		m.record(ctx, group, message.ID, "Punição não aplicada", "Silenciar ou banir exige um supergrupo do Telegram.")
+		m.recordAction(ctx, group, message, "Punição não aplicada", "Silenciar ou banir exige um supergrupo do Telegram.")
 		return false
 	}
 	if member.Status == "kicked" && (member.UntilDate == 0 || p.Action != banMemberPermanently) {
-		m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
+		m.recordAction(ctx, group, message, "Punição anterior preservada", violation)
 		return p.Action == banMemberPermanently
 	}
 	action := "Banir"
@@ -71,12 +71,12 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 	if p.timed() {
 		until = time.Now().Add(time.Duration(p.Minutes) * time.Minute).Unix()
 		if p.Action == muteMember && member.Status == "restricted" && (member.UntilDate == 0 || member.UntilDate >= until) {
-			m.record(ctx, group, message.ID, "Punição anterior preservada", violation)
+			m.recordAction(ctx, group, message, "Punição anterior preservada", violation)
 			return false
 		}
 		detail = fmt.Sprintf("%s · %d min · até %s", violation, p.Minutes, time.Unix(until, 0).UTC().Format(time.RFC3339))
 	}
-	if !m.record(ctx, group, message.ID, "Tentativa de aplicar punição", action+" · "+detail) || ctx.Err() != nil {
+	if !m.recordAction(ctx, group, message, "Tentativa de aplicar punição", action+" · "+detail) || ctx.Err() != nil {
 		return false
 	}
 	if p.Action != muteMember {
@@ -88,10 +88,10 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 			return m.syncBan(ctx, conn, group.ID, userID, &member)
 		})
 		if err != nil {
-			m.record(ctx, group, message.ID, "Falha ao aplicar punição", "Banimento não confirmado. Consulte os banimentos no painel.")
+			m.recordAction(ctx, group, message, "Falha ao aplicar punição", "Banimento não confirmado. Consulte os banimentos no painel.")
 			return false
 		}
-		m.record(ctx, group, message.ID, "Autor banido", detail)
+		m.recordAction(ctx, group, message, "Autor banido", detail)
 		return true
 	}
 	params := chatParams(group.ID)
@@ -101,11 +101,11 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 	params.Set("use_independent_chat_permissions", "true")
 	var applied bool
 	if err := m.telegram.post(ctx, m.client, m.token, "restrictChatMember", params, &applied); err != nil {
-		m.record(ctx, group, message.ID, "Falha ao aplicar punição", err.Error())
+		m.recordAction(ctx, group, message, "Falha ao aplicar punição", err.Error())
 	} else if !applied {
-		m.record(ctx, group, message.ID, "Falha ao aplicar punição", "O Telegram não confirmou a punição.")
+		m.recordAction(ctx, group, message, "Falha ao aplicar punição", "O Telegram não confirmou a punição.")
 	} else {
-		m.record(ctx, group, message.ID, "Autor silenciado", detail)
+		m.recordAction(ctx, group, message, "Autor silenciado", detail)
 		return true
 	}
 	return false

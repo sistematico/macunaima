@@ -13,11 +13,10 @@ import (
 const dashboardLogPageSize = 20
 
 type dashboardEvent struct {
-	ID             int64
-	GroupID        int64
-	GroupKey       string
-	GroupTitle     string
-	RemovedContent string
+	ID         int64
+	GroupID    int64
+	GroupKey   string
+	GroupTitle string
 	groupEvent
 }
 
@@ -66,12 +65,10 @@ func (s dashboardStore) events(ctx context.Context, groupID, cursor int64) ([]da
 	query := `
 		SELECT e.id, e.group_id, g.title, g.group_key, e.kind, e.detail, COALESCE(e.message_id, 0),
 		       COALESCE(e.channel_id, 0), e.delivered_at IS NOT NULL, e.delivery_error, e.created_at,
-		       CASE WHEN e.group_id = $3 THEN e.removed_content ELSE '' END
+		       e.affected_author, e.removed_content
 		FROM macunaima_group_events e JOIN macunaima_dashboard_groups g ON g.id = e.group_id
 		WHERE e.id <= $1`
-	if groupID != 0 {
-		query += " AND e.group_id = $3"
-	}
+	query += " AND ($3::bigint = 0 OR e.group_id = $3)"
 	rows, err := s.db.Query(ctx, query+" ORDER BY e.id DESC LIMIT $2", cursor, dashboardLogPageSize+1, groupID)
 	if err != nil {
 		return nil, err
@@ -79,7 +76,7 @@ func (s dashboardStore) events(ctx context.Context, groupID, cursor int64) ([]da
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardEvent, error) {
 		var event dashboardEvent
 		err := row.Scan(&event.ID, &event.GroupID, &event.GroupTitle, &event.GroupKey, &event.Kind, &event.Detail,
-			&event.MessageID, &event.ChannelID, &event.Delivered, &event.DeliveryError, &event.CreatedAt, &event.RemovedContent)
+			&event.MessageID, &event.ChannelID, &event.Delivered, &event.DeliveryError, &event.CreatedAt, &event.AffectedAuthor, &event.RemovedContent)
 		return event, err
 	})
 }

@@ -68,6 +68,9 @@ func auditCard(id, groupID int64, event groupEvent) string {
 	if event.MessageID != 0 {
 		fmt.Fprintf(&body, "\n💬 Mensagem: <code>%d</code>", event.MessageID)
 	}
+	if event.AffectedAuthor != "" {
+		fmt.Fprintf(&body, "\n👤 Autor: %s", html.EscapeString(event.AffectedAuthor))
+	}
 	if event.Detail != "" {
 		fmt.Fprintf(&body, "\n📋 %s", html.EscapeString(event.Detail))
 	}
@@ -79,5 +82,32 @@ func auditCard(id, groupID int64, event groupEvent) string {
 	if id != 0 {
 		fmt.Fprintf(&body, " · Evento: <code>%d</code>", id)
 	}
+	if event.RemovedContent != "" {
+		fmt.Fprintf(&body, "\n<b>Mensagem original</b>\n<blockquote>%s</blockquote>", html.EscapeString(event.RemovedContent))
+	}
 	return body.String()
+}
+
+// Divide o texto antes de escapar HTML para manter cada publicação válida.
+func auditCards(id, groupID int64, event groupEvent) []string {
+	content := []rune(event.RemovedContent)
+	event.RemovedContent = ""
+	header := auditCard(id, groupID, event)
+	// As tags do cabeçalho e a margem para o título ficam dentro do limite.
+	limit := 4096 - len([]rune(html.UnescapeString(header))) - len([]rune("\n<b>Mensagem original</b>\n<blockquote></blockquote>"))
+	if len(content) == 0 {
+		return []string{header}
+	}
+	if limit < 1 {
+		// Cabeçalho excepcionalmente longo. Envie a mensagem em separado.
+		return []string{header, "<blockquote>" + html.EscapeString(string(content)) + "</blockquote>"}
+	}
+	var cards []string
+	for len(content) > 0 {
+		n := min(limit, len(content))
+		event.RemovedContent = string(content[:n])
+		cards = append(cards, auditCard(id, groupID, event))
+		content = content[n:]
+	}
+	return cards
 }

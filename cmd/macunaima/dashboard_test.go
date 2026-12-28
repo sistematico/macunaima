@@ -113,6 +113,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 				if err := r.ParseForm(); err != nil || r.Form.Get("chat_id") != "-303" ||
 					!strings.Contains(r.Form.Get("text"), "Mensagem removida") ||
+					!strings.Contains(r.Form.Get("text"), "Ana Silva @ana_s") || !strings.Contains(r.Form.Get("text"), "Promoção &lt;b&gt;spam") ||
 					strings.Contains(r.Form.Get("text"), "Promoção <b>spam</b>") {
 					t.Errorf("publicação inesperada: %v", r.Form)
 				}
@@ -291,7 +292,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	service := moderator{store: panel.store, bot: panel.bot, client: panel.client, geminiKey: "teste",
 		geminiQuota: geminiQuota{requestsPerDay: 100}, bursts: make(map[burstKey]*spamBurst)}
 	var message telegramMessage
-	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456},"text":"Promoção <b>spam</b>\ncredencial teste"}`), &message); err != nil {
+	if err := json.Unmarshal([]byte(`{"message_id":42,"chat":{"id":-101,"type":"supergroup"},"from":{"id":456,"first_name":"Ana","last_name":"Silva","username":"ana_s"},"text":"Promoção <b>spam</b>\ncredencial teste"}`), &message); err != nil {
 		t.Fatal(err)
 	}
 	service.moderate(ctx, &message)
@@ -322,8 +323,8 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		if event.Kind == expected[event.MessageID] {
 			delete(expected, event.MessageID)
 		}
-		if event.Kind == "Mensagem removida" {
-			if event.RemovedContent != "Promoção <b>spam</b>\ncredencial [credencial omitida]" {
+		if event.Kind == "Mensagem removida" || event.Kind == "Tentativa de remoção" {
+			if event.AffectedAuthor != "Ana Silva @ana_s (ID 456)" || event.RemovedContent != "Promoção <b>spam</b>\ncredencial [credencial omitida]" {
 				t.Errorf("conteúdo da mensagem removida: %q", event.RemovedContent)
 			}
 		} else if event.RemovedContent != "" {
@@ -386,7 +387,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	<-done
 	global := do("GET", "/logs", nil, false)
 	if body := global.Body.String(); global.Code != 200 ||
-		!strings.Contains(body, "Publicado após falha") || strings.Contains(body, "Promoção") ||
+		!strings.Contains(body, "Publicado após falha") || !strings.Contains(body, "Promoção &lt;b&gt;spam") || !strings.Contains(body, "Ana Silva @ana_s") ||
 		!strings.Contains(body, `href="/macunaima/groups/-101/logs">Grupo Rio`) ||
 		!strings.Contains(body, `href="/macunaima/groups/meugrupo/logs">Grupo Serra`) {
 		t.Fatalf("logs globais após publicação: %d %s", global.Code, body)
