@@ -105,7 +105,7 @@ func plainText(text string) string {
 	}, norm.NFKC.String(text))
 }
 
-func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, hasLink bool) (bool, error) {
+func (m moderator) detectSpam(ctx context.Context, groupID int64, input string, inspectLinks, hasLink bool) (bool, error) {
 	if m.geminiKey == "" {
 		return false, errors.New("GEMINI_API_KEY ausente")
 	}
@@ -113,9 +113,9 @@ func (m moderator) detectSpam(ctx context.Context, input string, inspectLinks, h
 	if inspectLinks && hasLink {
 		instruction += " Considere também os destinos escritos dos links como evidência. A presença de um link por si só não caracteriza spam."
 	}
-	return m.classify(ctx, instruction, map[string]string{"text": input}, "spam", nil)
+	return m.classify(ctx, instruction, map[string]string{"text": input}, "spam", geminiRequest{groupID: groupID, spamOnly: true})
 }
-func (m moderator) classify(ctx context.Context, instruction string, part any, field string, avatar *avatarReservation) (bool, error) {
+func (m moderator) classify(ctx context.Context, instruction string, part any, field string, request geminiRequest) (bool, error) {
 	payload, err := json.Marshal(map[string]any{
 		"systemInstruction": map[string]any{"parts": []map[string]string{{"text": instruction}}},
 		"contents":          []any{map[string]any{"role": "user", "parts": []any{part}}},
@@ -133,7 +133,7 @@ func (m moderator) classify(ctx context.Context, instruction string, part any, f
 		return false, errors.New("falha ao preparar a análise Gemini")
 	}
 
-	resp, err := m.requestGemini(ctx, payload, avatar)
+	resp, err := m.requestGemini(ctx, payload, request)
 	if err != nil {
 		return false, err
 	}
@@ -168,7 +168,7 @@ func (m moderator) classify(ctx context.Context, instruction string, part any, f
 	return *verdict[field], nil
 }
 
-func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *avatarReservation) (*http.Response, error) {
+func (m moderator) requestGemini(ctx context.Context, payload []byte, request geminiRequest) (*http.Response, error) {
 	var lastErr error
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -179,7 +179,7 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *av
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-goog-api-key", m.geminiKey)
-		if err := m.reserveRequest(ctx, avatar); err != nil {
+		if err := m.reserveRequest(ctx, request); err != nil {
 			if attempt > 0 && errors.Is(err, errGeminiBudgetExhausted) {
 				return nil, lastErr
 			}
@@ -202,7 +202,7 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *av
 			retryAfter = geminiRetryAfter(resp.Header.Get("Retry-After"))
 			switch resp.StatusCode {
 			case http.StatusTooManyRequests:
-				return nil, m.pauseGeminiRequests(ctx, max(5*time.Minute, retryAfter))
+				return nil, m.pauseGeminiRequests(ctx, max(5*time.Minute, retryAfter), request.agenda)
 			case http.StatusServiceUnavailable:
 				lastErr = errors.New("a API Gemini retornou HTTP 503")
 			default:
@@ -211,7 +211,7 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *av
 		}
 		// O polling processa as atualizações do Telegram em sequência.
 		delay := max(time.Second, m.geminiQuota.requestInterval, retryAfter)
-		if avatar != nil || attempt > 0 || delay > 15*time.Second {
+		if request.agenda || request.photo != "" || attempt > 0 || delay > 15*time.Second {
 			return nil, lastErr
 		}
 		if m.auditGeminiRetry != nil {

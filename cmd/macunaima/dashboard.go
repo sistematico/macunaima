@@ -52,17 +52,20 @@ func (f dashboardPunishmentField) Quantity() int {
 }
 
 type dashboard struct {
-	store     dashboardStore
-	bot       telegramBot
-	client    *http.Client
-	token     string
-	telegram  telegramEndpoint
-	csrf      string
-	basePath  string
-	spamReady bool
+	store        dashboardStore
+	bot          telegramBot
+	client       *http.Client
+	token        string
+	telegram     telegramEndpoint
+	csrf         string
+	basePath     string
+	spamReady    bool
+	ticketmaster bool
 }
 
 type dashboardView struct {
+	Ticketmaster     bool
+	PendingGroups    int64
 	BotName          string
 	BasePath         string
 	CSRF             string
@@ -80,6 +83,8 @@ type dashboardView struct {
 	ChannelInput     string
 	DefaultChannelID int64
 	SpamReady        bool
+	DiscoveryPage    bool
+	Discoveries      []discoveredGroup
 	BanPage          bool
 	HelpPage         bool
 	BanChanged       bool
@@ -106,7 +111,7 @@ func runDashboard(ctx context.Context, addr string, service moderator) error {
 	}
 
 	panel := dashboard{store: service.store, bot: service.bot, client: service.client, token: service.token, telegram: service.telegram,
-		csrf: rand.Text(), basePath: basePath, spamReady: service.geminiKey != ""}
+		csrf: rand.Text(), basePath: basePath, spamReady: service.geminiKey != "", ticketmaster: service.ticketmasterKey != ""}
 	server := &http.Server{
 		Handler: panel.handler(username, password), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 60 * time.Second,
@@ -138,21 +143,24 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", d.overview)
 	mux.HandleFunc("POST /groups", d.register)
-	mux.HandleFunc("POST /groups/{id}/preview", previewWelcome)
+	mux.HandleFunc("POST /groups/{id}/preview", previewMarkdown)
 	mux.HandleFunc("GET /groups/{id}", d.group)
 	mux.HandleFunc("POST /groups/{id}", d.save)
 	mux.HandleFunc("POST /groups/{id}/messages", d.sendGroupMessage)
 	mux.HandleFunc("GET /groups/{id}/logs", d.logs)
 	mux.HandleFunc("GET /logs", d.logs)
 	mux.HandleFunc("GET /help", func(w http.ResponseWriter, r *http.Request) {
-		d.render(w, r, "", "help", http.StatusOK, dashboardView{HelpPage: true})
+		d.render(w, r, "", "help", http.StatusOK, dashboardView{HelpPage: true, Ticketmaster: d.ticketmaster})
 	})
+	mux.HandleFunc("GET /discovered", d.discovered)
+	mux.HandleFunc("POST /discovered/{id}/leave", d.leaveGroup)
 	mux.HandleFunc("GET /bans", d.bans)
 	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
 	mux.HandleFunc("GET /warnings", d.warnings)
 	mux.HandleFunc("POST /warnings/{id}/remove", d.removeWarning)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
 	mux.HandleFunc("GET /static/captcha.js", dashboardAsset("dashboard/static/captcha.js"))
+	mux.HandleFunc("GET /static/emoji.js", dashboardAsset("dashboard/static/emoji.js"))
 	mux.HandleFunc("GET /static/welcome.js", dashboardAsset("dashboard/static/welcome.js"))
 	mux.HandleFunc("GET /static/message.js", dashboardAsset("dashboard/static/message.js"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
@@ -664,7 +672,9 @@ func (d dashboard) sendGroupMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bot := moderator{store: d.store, client: d.client, token: d.token, telegram: d.telegram}
-	posted, err := bot.postMessage(r.Context(), chatParams(group.ID), text)
+	params := chatParams(group.ID)
+	params.Set("parse_mode", "HTML")
+	posted, err := bot.postMessage(r.Context(), params, markdownHTML(text))
 	if err != nil {
 		bot.record(r.Context(), group, 0, "Falha ao enviar mensagem pelo painel", err.Error())
 		http.Error(w, "Não foi possível confirmar o envio. Confira o grupo antes de tentar novamente.", http.StatusBadGateway)

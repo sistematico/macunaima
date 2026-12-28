@@ -1,0 +1,50 @@
+{{define "discovered"}}
+{{template "head" .}}
+<header class="detail-head">
+  <span class="detail-icon" aria-hidden="true"><span class="nav-icon people-icon"></span></span>
+  <div><h1 id="discovered-title">Grupos descobertos</h1>
+    <p>Grupos sem cadastro, detectados por mensagens ou mudanças de participação. A verificação dos IDs antigos ocorre em segundo plano.</p>
+    <p>Os filtros locais ficam desligados. Banimentos globais ainda podem valer em supergrupos.</p>
+  </div>
+</header>
+<section class="card bans" aria-labelledby="discovered-title">
+  {{if .Saved}}<p class="notice success" role="status">O bot saiu do grupo.</p>{{end}}
+  {{if .PendingGroups}}<p>IDs antigos aguardando confirmação do Telegram ({{.PendingGroups}}). Atualize a página para conferir o resultado.</p>{{end}}
+  {{if .Error}}<p class="notice error" role="alert">{{.Error}}</p>
+  {{else if .Discoveries}}
+  <div class="ban-table">
+    <table>
+      <thead><tr><th scope="col">Grupo</th><th scope="col">Bot</th><th scope="col">Última atividade</th><th scope="col">Ações</th></tr></thead>
+      <tbody>
+      {{range .Discoveries}}
+        <tr>
+          <td><strong>{{.Title}}</strong><small>{{.ID}}</small></td>
+          <td><span class="ban-label">Bot</span>{{if or (eq .Status "administrator") (eq .Status "creator")}}<span class="pill green">Administrador</span>{{else if eq .Status "member"}}Membro{{else if eq .Status "restricted"}}Membro restrito{{else}}Em verificação{{end}}</td>
+          <td><span class="ban-label">Última atividade</span>{{if .LastSeen}}<time datetime="{{.LastSeen.UTC.Format "2006-01-02T15:04:05Z"}}">{{.LastSeen.UTC.Format "02/01/2006 às 15:04"}} UTC</time>{{else}}Sem registro{{end}}</td>
+          <td>
+            {{if or (eq .Status "administrator") (eq .Status "creator")}}
+            <form action="{{$.BasePath}}/groups" method="post">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <button class="button secondary" name="chat_id" value="{{.ID}}">Cadastrar</button>
+            </form>
+            {{else if .Status}}<small>Promova o bot a administrador para cadastrar.</small>{{end}}
+            {{if .Status}}
+            <details class="ban-duration">
+              <summary>Sair do grupo</summary>
+              <p>Para voltar, o bot precisará de um novo convite.</p>
+              <form action="{{$.BasePath}}/discovered/{{.ID}}/leave" method="post">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <button class="button danger" name="confirm" value="{{.ID}}">Confirmar saída</button>
+              </form>
+            </details>
+            {{end}}
+          </td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else if not .PendingGroups}}<p>Nenhum grupo descoberto aguardando cadastro.</p>{{end}}
+</section>
+{{template "foot" .}}
+{{end}}

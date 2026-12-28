@@ -64,9 +64,14 @@ func TestRoleAgenda(t *testing.T) {
 	if strings.Count(got, "Fonte") != 3 || !strings.Contains(got, "Amanhã · 28/12/2026") || !strings.Contains(got, "Show amanhã") || !strings.Contains(got, "Teatro A &amp; B") || !strings.Contains(got, "Cinema Filme") {
 		t.Fatal(got)
 	}
-	delete(meta, "groundingSupports")
-	if got := read(); got != noRole {
+	meta["groundingSupports"] = []any{map[string]any{"segment": map[string]int{"endIndex": len(lines[0])}, "groundingChunkIndices": []int{0}}}
+	if got := read(); strings.Count(got, "Fonte") != 1 {
 		t.Fatal(got)
+	}
+	delete(meta, "groundingSupports")
+	data, _ := json.Marshal(map[string]any{"candidates": []any{candidate}})
+	if _, ok := readRole(strings.NewReader(string(data)), c, day); ok {
+		t.Fatal("resposta sem fontes aceita")
 	}
 }
 
@@ -110,7 +115,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	defer cancel()
 	m := moderator{roles: make(chan telegramMessage, 4), store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestInterval: time.Second, requestsPerDay: 10}}
 	msg := telegramMessage{ID: 17, Chat: telegramChat{ID: -1}}
-	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title,log_channel_id) VALUES(-1,'Grupo',-901),(-2,'Outro',-902)`); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title,log_channel_id,spam_enabled) VALUES(-1,'Grupo',-901,true),(-2,'Outro',-902,false)`); err != nil {
 		t.Fatal(err)
 	}
 	sent := make(chan string, 2)
@@ -126,7 +131,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 			result = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"NENHUM"}]}}]}`
 		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
 			want := "-901"
-			if r.FormValue("text") == noRole {
+			if strings.Contains(r.FormValue("text"), noRole) {
 				want = "-1"
 			}
 			if id := r.FormValue("chat_id"); id != want {
@@ -139,10 +144,23 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	})}
 	now := time.Now()
 	result := m.todayRole(ctx, msg, nil, now)
-	if result.retryAt.Sub(now) < 599*time.Second || result.text != "" {
+	if !result.retryAt.IsZero() || strings.Count(result.text, "google.com/search") != 2 {
 		t.Fatalf("pausa HTTP 429: %+v", result)
 	}
-	if _, err := db.Exec(ctx, `UPDATE macunaima_gemini_quota SET next_request_at=now()+interval '500 ms'`); err != nil {
+	var rolePaused, spamAvailable bool
+	if err := db.QueryRow(ctx, `SELECT role_after>now()+interval '599 seconds',next_request_at<=now()+interval '1 second' FROM macunaima_gemini_quota`).Scan(&rolePaused, &spamAvailable); err != nil || !rolePaused || !spamAvailable {
+		t.Fatal("pausa não isolada", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE macunaima_gemini_quota SET next_request_at='-infinity'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.reserveRequest(ctx, geminiRequest{groupID: -1, spamOnly: true}); err != nil {
+		t.Fatal("spam bloqueado", err)
+	}
+	if m.todayRole(ctx, msg, nil, now).text == "" || calls != 1 {
+		t.Fatal("pausa da agenda ignorada")
+	}
+	if _, err := db.Exec(ctx, `UPDATE macunaima_gemini_quota SET role_after=now()+interval '500 ms',next_request_at='-infinity'`); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -157,7 +175,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	}
 	select {
 	case reply := <-sent:
-		if reply != noRole {
+		if !strings.Contains(reply, noRole) {
 			t.Fatal(reply)
 		}
 	case <-time.After(4 * time.Second):
@@ -177,7 +195,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 		if e.GroupID != -1 || e.ChannelID != -901 || e.MessageID != 17 || e.Delivered {
 			t.Fatalf("destino ou mensagem incorreta: %+v", e)
 		}
-		if e.Kind == "Aguardando cota para /role" {
+		if e.Kind == "Agenda /role indisponível" {
 			if !strings.Contains(e.Detail, "HTTP 429") {
 				continue
 			}
@@ -188,7 +206,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 			if published := <-sent; published != card {
 				t.Fatal("publicação da espera diverge do registro")
 			}
-			if !strings.Contains(card, "nova tentativa em") || !strings.Contains(card, "UTC") || !strings.Contains(card, "Campo Grande/MS") {
+			if !strings.Contains(card, "HTTP 429") || !strings.Contains(card, "Campo Grande/MS") {
 				t.Fatalf("espera incompleta: %s", card)
 			}
 		}
@@ -207,7 +225,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	if _, err := db.Exec(t.Context(), `UPDATE macunaima_gemini_quota SET requests=10,next_request_at='-infinity'`); err != nil {
 		t.Fatal(err)
 	}
-	delay, err := m.geminiWait(t.Context())
+	delay, err := m.roleWait(t.Context())
 	if err != nil || delay <= 0 || delay > 25*time.Hour {
 		t.Fatalf("espera diária %s: %v", delay, err)
 	}
@@ -217,5 +235,37 @@ func TestRoleNewYear(t *testing.T) {
 	prompt := rolePrompt(city{name: "Curitiba", uf: "PR"}, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
 	if !strings.Contains(prompt, "2026-12-31") || !strings.Contains(prompt, "2027-01-01") {
 		t.Fatal(prompt)
+	}
+}
+
+func TestRoleTicketmaster(t *testing.T) {
+	m := moderator{ticketmasterKey: "test", geminiKey: "unused"}
+	now := time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC)
+	msg := telegramMessage{Chat: telegramChat{ID: -1}}
+	calls := 0
+	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+		result := `{"ok":true,"result":{"username":"campo_grande_ms"}}`
+		if !strings.HasSuffix(r.URL.Path, "/getChat") {
+			calls++
+			q := r.URL.Query()
+			if r.URL.Host != "app.ticketmaster.com" || q.Get("countryCode") != "BR" || q.Get("city") != "Campo Grande" || q.Get("apikey") != "test" {
+				t.Fatal("consulta incorreta")
+			}
+			if calls > 1 {
+				return &http.Response{StatusCode: 429, Body: http.NoBody}, nil
+			}
+			event := `{"name":"Show A & B","url":"https://example.org/show","dates":{"start":{"localDate":"2027-01-01","localTime":"20:30:00"},"status":{"code":"onsale"}},"_embedded":{"venues":[{"name":"Arena","city":{"name":"Campo Grande"},"country":{"countryCode":"BR"},"state":{"stateCode":"MS"}}]}}`
+			invalid := strings.ReplaceAll(event, "/show", "/outro")
+			result = `{"page":{"totalElements":4},"_embedded":{"events":[` + strings.Join([]string{strings.ReplaceAll(invalid, "MS", "RN"), strings.ReplaceAll(invalid, "onsale", "cancelled"), strings.ReplaceAll(invalid, "2027-01-01", "2027-01-02"), event}, ",") + `]}}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(result))}, nil
+	})}
+	result := m.todayRole(t.Context(), msg, nil, now)
+	if !strings.Contains(result.text, "Amanhã · 01/01/2027") || !strings.Contains(result.text, "Show A &amp; B</b> · 20:30") || strings.Count(result.text, "Fonte") != 1 || calls != 1 {
+		t.Fatal(result)
+	}
+	result = m.todayRole(t.Context(), msg, nil, now)
+	if calls != 2 || !strings.Contains(result.text, "google.com/search") || !result.expires.After(now) {
+		t.Fatal(result)
 	}
 }

@@ -1,17 +1,18 @@
 function closePreview(editor) {
-  editor.querySelector("#welcome-preview").hidden = true;
+  editor.querySelector(".markdown-preview").hidden = true;
   editor.querySelector("[data-preview]").setAttribute("aria-expanded", "false");
 }
 
 document.addEventListener("input", event => {
-  if (event.target.id === "welcome-text") closePreview(event.target.closest(".welcome-editor"));
+  if (event.target.matches(".welcome-tools + textarea")) closePreview(event.target.parentElement);
 });
 
 document.addEventListener("click", async event => {
   const button = event.target.closest(".welcome-tools button");
-  if (!button) return;
-  const editor = button.closest(".welcome-editor");
-  const field = editor.querySelector("textarea");
+  if (!button || button.hasAttribute("data-emoji")) return;
+  const editor = button.parentElement.parentElement;
+  const field = button.parentElement.nextElementSibling;
+  if (field.readOnly) return;
   const mark = button.dataset.mark;
   if (mark) {
     const start = field.selectionStart;
@@ -27,11 +28,11 @@ document.addEventListener("click", async event => {
     const to = from + label.length;
     if (link) field.setSelectionRange(to + 2, start + replacement.length - 1);
     else field.setSelectionRange(from, to);
-    closePreview(editor);
+    field.dispatchEvent(new Event("input", {bubbles: true}));
     return;
   }
 
-  const preview = editor.querySelector("#welcome-preview");
+  const preview = editor.querySelector(".markdown-preview");
   if (!preview.hidden) return closePreview(editor);
   preview.hidden = false;
   button.setAttribute("aria-expanded", "true");

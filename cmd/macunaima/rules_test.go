@@ -34,7 +34,7 @@ func TestGroupRules(t *testing.T) {
 		}
 		return res.Body.String()
 	}
-	const original = "1. Respeite os demais.\n2. Sem <anúncios> & spam."
+	const original = "1. **Respeite** os demais. 👋\n2. Sem <anúncios> & spam."
 	if page := submit(strings.ReplaceAll(original, "\n", "\r\n"), 200); !strings.Contains(page, "&lt;anúncios&gt; &amp; spam.") {
 		t.Fatal("regras ausentes ou sem escape")
 	}
@@ -78,7 +78,7 @@ func TestGroupRules(t *testing.T) {
 		}
 		return reply
 	}
-	if ask(-101) != original || !strings.Contains(ask(-202), "ainda não") {
+	if ask(-101) != "1. <b>Respeite</b> os demais. 👋\n2. Sem &lt;anúncios&gt; &amp; spam." || !strings.Contains(ask(-202), "ainda não") {
 		t.Fatal("regras incorretas ou compartilhadas")
 	}
 	private := &telegramMessage{ID: 7, Chat: telegramChat{ID: 42, Type: "private"}, From: user, Text: "/start cfg_-101"}

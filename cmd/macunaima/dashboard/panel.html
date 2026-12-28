@@ -4,10 +4,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{if .HelpPage}}Ajuda · {{else if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{else if .WarningPage}}Avisos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
+  <title>{{if .DiscoveryPage}}Grupos descobertos · {{else if .HelpPage}}Ajuda · {{else if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{else if .WarningPage}}Avisos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
   <link rel="stylesheet" href="{{.BasePath}}/static/panel.css">
   <script src="{{.BasePath}}/static/htmx-4.0.2.min.js" defer></script>
-  {{if .Group.ID}}<script src="{{.BasePath}}/static/captcha.js" defer></script><script src="{{.BasePath}}/static/welcome.js" defer></script><script src="{{.BasePath}}/static/message.js" defer></script>{{end}}
+  {{if .Group.ID}}<script src="{{.BasePath}}/static/captcha.js" defer></script><script src="{{.BasePath}}/static/emoji.js" defer></script><script src="{{.BasePath}}/static/welcome.js" defer></script><script src="{{.BasePath}}/static/message.js" defer></script>{{end}}
 </head>
 <body>
 <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -18,8 +18,9 @@
       <span><strong>Macunaíma</strong><small>MODERAÇÃO NO TELEGRAM</small></span>
     </a>
     <nav aria-label="Painel">
-      <a href="{{.BasePath}}/" {{if and (not .Group.ID) (not .BanPage) (not .WarningPage) (not .LogsURL) (not .HelpPage)}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
+      <a href="{{.BasePath}}/" {{if and (not .Group.ID) (not .DiscoveryPage) (not .BanPage) (not .WarningPage) (not .LogsURL) (not .HelpPage)}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
       <a href="{{.BasePath}}/#grupos" {{if .Group.ID}}aria-current="location"{{end}}><span class="nav-icon people-icon" aria-hidden="true"></span>Grupos</a>
+      <a href="{{.BasePath}}/discovered" {{if .DiscoveryPage}}aria-current="page"{{end}}><span class="nav-icon people-icon" aria-hidden="true"></span>Grupos descobertos</a>
       <a href="{{.BasePath}}/bans" {{if .BanPage}}aria-current="page"{{end}}><span class="shield-icon" aria-hidden="true"></span>Banimentos</a>
       <a href="{{.BasePath}}/warnings" {{if .WarningPage}}aria-current="page"{{end}}><span class="nav-icon logs-icon" aria-hidden="true"></span>Avisos</a>
       <a href="{{.BasePath}}/logs" {{if and .LogsURL (not .Group.ID)}}aria-current="page"{{end}}><span class="nav-icon logs-icon" aria-hidden="true"></span>Logs globais</a>
@@ -159,9 +160,11 @@
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <input type="hidden" name="group_id" value="{{.Group.ID}}">
       <label for="message-text">O bot publicará este texto em <strong>{{.Group.Title}}</strong>.</label>
+      {{template "markdown-tools" .}}
       <textarea id="message-text" name="message" rows="3" maxlength="4096" required placeholder="Escreva uma mensagem…"></textarea>
+      <div class="markdown-preview" aria-live="polite" hidden></div>
       <div class="composer-actions">
-        <small>Texto simples · até 4.096 caracteres</small>
+        <small>Markdown · até 4.096 caracteres</small>
         <button class="button primary" type="submit">Enviar mensagem</button>
       </div>
       <p role="status" {{if .MessageSent}}class="notice success"{{end}}>{{if .MessageSent}}Mensagem enviada.{{end}}</p>
@@ -192,17 +195,10 @@
           </label>
           <div class="welcome-editor">
             <label for="welcome-text">Mensagem</label>
-            <div class="welcome-tools" role="group" aria-label="Formatação Markdown">
-              <button type="button" data-mark="**" title="Negrito" aria-label="Negrito"><b>B</b></button>
-              <button type="button" data-mark="_" title="Itálico" aria-label="Itálico"><i>I</i></button>
-              <button type="button" data-mark="~~" title="Tachado" aria-label="Tachado"><s>S</s></button>
-              <button type="button" data-mark="&#96;" title="Código" aria-label="Código">&lt;/&gt;</button>
-              <button type="button" data-mark="[" title="Inserir link">Link</button>
-              <button type="button" data-preview="{{$.BasePath}}/groups/{{$.Group.Key}}/preview" aria-controls="welcome-preview" aria-expanded="false">Prévia</button>
-            </div>
+            {{template "markdown-tools" $}}
             <textarea id="welcome-text" name="welcome_text" rows="5" maxlength="4096" aria-describedby="welcome-help" placeholder="Olá! 👋 Que bom ter você aqui. Leia as **regras** antes de participar.">{{.Text}}</textarea>
             <small id="welcome-help">Selecione um trecho e use a barra para formatar. Use um estilo por trecho.</small>
-            <div id="welcome-preview" aria-live="polite" hidden></div>
+            <div class="markdown-preview" aria-live="polite" hidden></div>
           </div>
           <div class="welcome-expiry">
             <label for="welcome-unit">Apagamento automático</label>
@@ -230,12 +226,15 @@
           <summary>Regras do grupo <small>/regras</small></summary>
           <div class="welcome-editor">
             <label for="group-rules">Texto das regras</label>
+            {{template "markdown-tools" .}}
             <textarea id="group-rules" name="rules" rows="6" maxlength="4096" aria-describedby="rules-help" placeholder="1. Respeite os demais participantes.&#10;2. Evite anúncios sem autorização.">{{.Group.Rules}}</textarea>
+            <div class="markdown-preview" aria-live="polite" hidden></div>
             <small id="rules-help">Qualquer membro pode consultar este texto com /regras. Use até 4.096 caracteres. Para remover as regras, apague o texto e salve.</small>
           </div>
         </details>
         <details class="preference" {{if .Error}}open{{end}}>
           <summary>Moderação <small>Spam, nudez e punições</small></summary>
+        <p class="notice info">Com spam e nudez desligados, este grupo não consome cota do Gemini. A análise de avatares fica suspensa e o /role não consulta o Gemini.</p>
         <div class="settings-grid">
           <fieldset>
             <legend>Anti-spam</legend>
@@ -308,12 +307,14 @@
   <legend>Pergunta personalizada</legend>
   <label>Pergunta <input name="captcha_question" maxlength="180" value="{{with .}}{{.Prompt}}{{end}}"></label>
   <div class="captcha-answers">
-    <label>Respostas corretas, uma por linha
-      <textarea name="captcha_correct" rows="3">{{with .}}{{joinLines .Correct}}{{end}}</textarea>
-    </label>
-    <label>Alternativas incorretas, uma por linha
-      <textarea name="captcha_wrong" rows="3">{{with .}}{{joinLines .Wrong}}{{end}}</textarea>
-    </label>
+    <div class="answer-editor">
+      <div>Respostas corretas, uma por linha {{template "emoji-button"}}</div>
+      <textarea aria-label="Respostas corretas, uma por linha" name="captcha_correct" rows="3">{{with .}}{{joinLines .Correct}}{{end}}</textarea>
+    </div>
+    <div class="answer-editor">
+      <div>Alternativas incorretas, uma por linha {{template "emoji-button"}}</div>
+      <textarea aria-label="Alternativas incorretas, uma por linha" name="captcha_wrong" rows="3">{{with .}}{{joinLines .Wrong}}{{end}}</textarea>
+    </div>
   </div>
   <button class="button secondary" type="button" data-remove-question>Remover pergunta</button>
 </fieldset>
@@ -442,4 +443,18 @@
   {{else if not .Error}}<div class="empty"><strong>Nenhum aviso ativo.</strong></div>{{end}}
 </section>
 {{template "foot" .}}
+{{end}}
+
+{{define "emoji-button"}}<button type="button" data-emoji aria-label="Inserir emoji" title="Inserir emoji" aria-haspopup="dialog" aria-expanded="false">😊</button>{{end}}
+
+{{define "markdown-tools"}}
+<div class="welcome-tools" role="group" aria-label="Formatação Markdown">
+  <button type="button" data-mark="**" title="Negrito" aria-label="Negrito"><b>B</b></button>
+  <button type="button" data-mark="_" title="Itálico" aria-label="Itálico"><i>I</i></button>
+  <button type="button" data-mark="~~" title="Tachado" aria-label="Tachado"><s>S</s></button>
+  <button type="button" data-mark="&#96;" title="Código" aria-label="Código">&lt;/&gt;</button>
+  <button type="button" data-mark="[" title="Inserir link">Link</button>
+  {{template "emoji-button"}}
+  <button type="button" data-preview="{{$.BasePath}}/groups/{{$.Group.Key}}/preview" aria-expanded="false">Prévia</button>
+</div>
 {{end}}

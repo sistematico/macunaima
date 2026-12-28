@@ -9,6 +9,7 @@ services:
     restart: on-failure
     environment:
       BOT_TOKEN: ${BOT_TOKEN:?Defina BOT_TOKEN no arquivo .env}
+      TICKETMASTER_API_KEY: ${TICKETMASTER_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_REQUESTS_PER_MINUTE: ${GEMINI_REQUESTS_PER_MINUTE:-5}
       GEMINI_REQUESTS_PER_DAY: ${GEMINI_REQUESTS_PER_DAY:-100}

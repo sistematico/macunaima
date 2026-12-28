@@ -114,7 +114,7 @@ func buildConfigMenu(g *dashboardGroup, page string) configMenu {
 			}
 			detail = html.EscapeString(string(preview))
 		}
-		row(edit("✏️ Editar regras", "Envie as regras em uma única mensagem de texto simples, com até 4.096 caracteres. O texto substituirá as regras atuais.", func(s string) string {
+		row(edit("✏️ Editar regras", "Envie as regras em uma única mensagem com Markdown opcional, com até 4.096 caracteres. O texto substituirá as regras atuais.", func(s string) string {
 			s = strings.TrimSpace(s)
 			if s == "" {
 				return "Envie um texto para as regras ou use o botão de remoção."

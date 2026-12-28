@@ -17,16 +17,12 @@ const unavailableRole = "Não consegui consultar a agenda de hoje. Tente novamen
 
 func (m moderator) roleCommand(ctx context.Context, msg *telegramMessage) {
 	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Comando /role recebido", "Consulta da agenda regional.")
-	reason := "Gemini não configurado."
-	if m.geminiKey != "" {
-		reason = "Fila de consultas cheia."
-		select {
-		case m.roles <- telegramMessage{ID: msg.ID, Chat: msg.Chat}:
-			return
-		default:
-		}
+	select {
+	case m.roles <- telegramMessage{ID: msg.ID, Chat: msg.Chat}:
+		return
+	default:
 	}
-	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao enfileirar /role", reason)
+	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao enfileirar /role", "Fila de consultas cheia.")
 	m.reply(ctx, msg, unavailableRole)
 }
 
@@ -57,6 +53,7 @@ func (m moderator) processRoles(ctx context.Context) {
 			ready = time.After(time.Until(next.at))
 		}
 		var msg telegramMessage
+		resumed := false
 		select {
 		case <-ctx.Done():
 			for _, job := range pending {
@@ -69,6 +66,7 @@ func (m moderator) processRoles(ctx context.Context) {
 				continue
 			}
 		case <-ready:
+			resumed = true
 			msg = next.msg
 			delete(pending, msg.Chat.ID)
 			lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -87,6 +85,9 @@ func (m moderator) processRoles(ctx context.Context) {
 			}
 		}
 		result := m.todayRole(ctx, msg, cache, now)
+		if !result.retryAt.IsZero() && resumed {
+			result = roleLinks(result.place, result.day, "A cota da agenda continua indisponível.")
+		}
 		if !result.retryAt.IsZero() {
 			pending[msg.Chat.ID] = waitingRole{msg, result.retryAt}
 			continue
@@ -127,44 +128,74 @@ func (m moderator) todayRole(ctx context.Context, msg telegramMessage, cache map
 		audit("Agenda /role recuperada do cache", location)
 		return cached
 	}
+	if m.ticketmasterKey != "" {
+		return m.ticketmasterRole(ctx, msg, place, day, now)
+	}
+	if m.geminiKey == "" {
+		return roleLinks(place, day, "A consulta automática não está configurada.")
+	}
 	date, _ := time.Parse(time.DateOnly, day)
 	payload, _ := json.Marshal(map[string]any{
 		"tools":    []any{map[string]any{"google_search": map[string]any{}}},
 		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]string{"text": rolePrompt(place, date)}}}},
 	})
-	search, cancel := context.WithTimeout(ctx, 50*time.Second)
+	search, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	client := *m.client
-	client.Timeout = 35 * time.Second
+	client.Timeout = 18 * time.Second
 	m.client = &client
 	audit("Consulta /role iniciada", location+" e dia seguinte.")
-	m.auditGeminiRetry = func(err error, delay time.Duration) {
-		audit("Nova tentativa de consulta /role", fmt.Sprintf("%s · espera de %s.", err, delay))
-	}
-	resp, err := m.requestGemini(search, payload, nil)
+	resp, err := m.requestGemini(search, payload, geminiRequest{groupID: chat.ID, agenda: true})
 	if err != nil {
+		if errors.Is(err, errGeminiDisabled) {
+			audit("Consulta /role cancelada", err.Error())
+			return roleLinks(place, day, "As consultas ao Gemini estão desativadas neste grupo.")
+		}
 		if errors.Is(err, errGeminiBudgetExhausted) || errors.Is(err, errGeminiPaused) {
-			if wait, lookupErr := m.geminiWait(ctx); lookupErr == nil {
+			if wait, lookupErr := m.roleWait(ctx); lookupErr == nil {
+				if wait > 15*time.Second || errors.Is(err, errGeminiPaused) {
+					audit("Agenda /role indisponível", fmt.Sprintf("%s · %s · espera de %s. Links de busca enviados no lugar da consulta.", location, err, wait.Round(time.Second)))
+					return roleLinks(place, day, "A cota da agenda está temporariamente indisponível.")
+				}
 				retry := time.Now().Add(max(wait, 100*time.Millisecond))
 				reason := "Intervalo ou cota de consultas do Gemini"
-				if errors.Is(err, errGeminiPaused) {
-					reason = "Limite do Gemini (HTTP 429)"
-				}
+
 				audit("Aguardando cota para /role", fmt.Sprintf("%s · %s · espera de %s, nova tentativa em %s.", location, reason, wait.Round(time.Millisecond), retry.UTC().Format("02/01/2006 15:04:05 UTC")))
-				return roleResult{retryAt: retry}
+				return roleResult{place: place, day: day, retryAt: retry}
 			}
 		}
 		audit("Falha na consulta /role", err.Error())
-		return roleResult{text: unavailableRole}
+		return roleLinks(place, day, "Não consegui consultar a agenda agora.")
 	}
 	defer resp.Body.Close()
 	text, ok := readRole(resp.Body, place, day)
 	if !ok {
 		audit("Falha na consulta /role", "Resposta inválida ou interrompida pelo Gemini.")
-		return roleResult{text: unavailableRole}
+		return roleLinks(place, day, "Não consegui consultar a agenda agora.")
 	}
 	audit("Consulta /role concluída", fmt.Sprintf("%s · %d atrações com fonte.", location, strings.Count(text, "<a href=")))
-	return roleResult{place: place, day: day, text: text, expires: now.Add(30 * time.Minute)}
+	return roleAgenda(place, day, text, now)
+}
+
+func roleLinks(place city, day, reason string) roleResult {
+	date, _ := time.Parse(time.DateOnly, day)
+	location := place.name + "/" + place.uf
+	text := fmt.Sprintf("🎭 <b>Rolê · %s</b>\n%s\n\nPesquisar eventos em %s:", html.EscapeString(location), reason, html.EscapeString(location))
+	for i, label := range []string{"Hoje", "Amanhã"} {
+		when := date.AddDate(0, 0, i).Format("02/01/2006")
+		query := url.QueryEscape("eventos shows teatro cinema " + location + " " + when)
+		text += fmt.Sprintf("\n• <a href=\"https://www.google.com/search?q=%s\">%s · %s</a>", query, label, when)
+	}
+	return roleResult{place: place, day: day, text: text}
+}
+
+func roleAgenda(place city, day, text string, now time.Time) roleResult {
+	result := roleResult{place: place, day: day, text: text}
+	if text == noRole {
+		result = roleLinks(place, day, noRole)
+	}
+	result.expires = now.Add(30 * time.Minute)
+	return result
 }
 
 func rolePrompt(c city, date time.Time) string {
@@ -188,7 +219,10 @@ type roleResponse struct {
 			WebSearchQueries  []string
 			GroundingChunks   []struct{ Web struct{ URI string } }
 			GroundingSupports []struct {
-				Segment               struct{ Text string }
+				Segment struct {
+					Text                            string
+					PartIndex, StartIndex, EndIndex int
+				}
 				GroundingChunkIndices []int
 			}
 		}
@@ -211,8 +245,8 @@ func readRole(body io.Reader, c city, day string) (string, bool) {
 	if strings.TrimSpace(answer.String()) == "NENHUM" {
 		return noRole, true
 	}
-	if len(meta.WebSearchQueries) == 0 {
-		return noRole, true
+	if len(meta.WebSearchQueries) == 0 || len(meta.GroundingSupports) == 0 {
+		return "", false
 	}
 	date, err := time.Parse(time.DateOnly, day)
 	if err != nil {
@@ -224,12 +258,12 @@ func readRole(body io.Reader, c city, day string) (string, bool) {
 	size := len(out)
 	seen := map[string]bool{}
 	for line := range strings.Lines(answer.String()) {
-		fields := strings.Split(strings.TrimSpace(line), "|")
+		fields := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
 		if len(fields) != 5 || len(line) > 350 || strings.ContainsAny(line, "@<>") || strings.Contains(line, "://") {
 			continue
 		}
 		for i := range fields {
-			fields[i] = strings.TrimSpace(fields[i])
+			fields[i] = strings.Trim(strings.TrimSpace(fields[i]), "*")
 		}
 		if (fields[0] != day && fields[0] != tomorrow) || fields[2] == "" || fields[3] == "" || fields[4] == "" {
 			continue
@@ -252,7 +286,15 @@ func readRole(body io.Reader, c city, day string) (string, bool) {
 		}
 		source := ""
 		for _, support := range meta.GroundingSupports {
-			if !strings.Contains(support.Segment.Text, fields[2]) || (!strings.Contains(line, support.Segment.Text) && !strings.Contains(support.Segment.Text, strings.TrimSpace(line))) {
+			segment := support.Segment
+			cited := segment.Text
+			if cited == "" && segment.PartIndex >= 0 && segment.PartIndex < len(candidate.Content.Parts) {
+				part := candidate.Content.Parts[segment.PartIndex]
+				if !part.Thought && segment.StartIndex >= 0 && segment.StartIndex < segment.EndIndex && segment.EndIndex <= len(part.Text) {
+					cited = part.Text[segment.StartIndex:segment.EndIndex]
+				}
+			}
+			if !strings.Contains(cited, fields[2]) || (!strings.Contains(line, cited) && !strings.Contains(cited, strings.TrimSpace(line))) {
 				continue
 			}
 			for _, idx := range support.GroundingChunkIndices {
@@ -284,8 +326,12 @@ func readRole(body io.Reader, c city, day string) (string, bool) {
 		}
 	}
 	if len(seen) == 0 {
-		return noRole, true
+		return "", false
 	}
+	return formatAgenda(out, date, items), true
+}
+
+func formatAgenda(out string, date time.Time, items map[string]string) string {
 	for i, label := range []string{"Hoje", "Amanhã"} {
 		d := date.AddDate(0, 0, i)
 		out += "\n\n<b>" + label + " · " + d.Format("02/01/2006") + "</b>"
@@ -295,5 +341,5 @@ func readRole(body io.Reader, c city, day string) (string, bool) {
 		}
 		out += section
 	}
-	return out, true
+	return out
 }

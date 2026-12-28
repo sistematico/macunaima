@@ -25,6 +25,7 @@ type moderator struct {
 	token            string
 	telegram         telegramEndpoint
 	geminiKey        string
+	ticketmasterKey  string
 	geminiQuota      geminiQuota
 	auditGeminiRetry func(error, time.Duration)
 	python           string
@@ -121,6 +122,9 @@ func chatParams(id int64) url.Values {
 }
 
 func (m moderator) run(ctx context.Context) {
+	discoveryDone := make(chan struct{})
+	go func() { defer close(discoveryDone); m.refreshDiscoveries(ctx) }()
+	defer func() { <-discoveryDone }()
 	m.configInputs = make(map[int64]configInput)
 	m.avatars = make(chan avatarJob, 32)
 	m.roles = make(chan telegramMessage, 4)
@@ -202,6 +206,9 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			err := m.store.trackBanGroup(dbCtx, change.Chat.ID, eligible)
+			if err == nil {
+				err = m.store.observeGroup(dbCtx, change.Chat, change.New.discoveryStatus())
+			}
 			if err != nil {
 				m.recordGroup(ctx, change.Chat.ID, 0, "Falha ao atualizar permissões do bot", "")
 			} else {
@@ -240,7 +247,7 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 		} else {
 			m.sendWelcome(ctx, group)
 		}
-		if group.AvatarLimit > 0 && m.geminiKey != "" {
+		if group.canAnalyzeAvatar() && m.geminiKey != "" {
 			select {
 			case m.avatars <- avatarJob{group.ID, change.New.User.ID}:
 				m.record(ctx, group, 0, "Análise de avatar enfileirada", "Usuário "+strconv.FormatInt(change.New.User.ID, 10))
@@ -286,6 +293,9 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	group, err := m.store.settings(lookup, message.Chat.ID)
 	cancel()
 	if errors.Is(err, pgx.ErrNoRows) {
+		if err := m.store.observeGroup(ctx, message.Chat, ""); err != nil {
+			return false
+		}
 		if message.Chat.Type == "supergroup" {
 			m.discoverBanGroup(ctx, message.Chat.ID)
 		}
@@ -451,7 +461,7 @@ func (m moderator) removedContent(message *telegramMessage) string {
 }
 
 func (m moderator) redactCredentials(text string) string {
-	for _, secret := range []string{m.token, m.geminiKey} {
+	for _, secret := range []string{m.token, m.geminiKey, m.ticketmasterKey} {
 		if secret != "" {
 			text = strings.ReplaceAll(text, secret, "[credencial omitida]")
 		}

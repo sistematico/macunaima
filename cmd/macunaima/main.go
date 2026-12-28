@@ -74,9 +74,10 @@ func run(ctx context.Context) error {
 		botCtx, stop := context.WithCancel(ctx)
 		service := moderator{
 			store: store, bot: bot, client: client, token: token, telegram: telegram,
-			geminiKey:   strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
-			geminiQuota: quota,
-			python:      strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
+			geminiKey:       strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+			ticketmasterKey: strings.TrimSpace(os.Getenv("TICKETMASTER_API_KEY")),
+			geminiQuota:     quota,
+			python:          strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
 		}
 		done := make(chan struct{})
 		go func() {

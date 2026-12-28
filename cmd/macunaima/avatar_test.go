@@ -29,6 +29,13 @@ func TestAvatarJoin(t *testing.T) {
 	if err := m.store.save(ctx, -1, group.groupSettings); err != nil {
 		t.Fatal(err)
 	}
+	if !m.handleUpdate(ctx, update) || len(m.avatars) != 0 {
+		t.Fatal("avatar enfileirado com os dois filtros desligados")
+	}
+	group.NudityEnabled = true
+	if err := m.store.save(ctx, -1, group.groupSettings); err != nil {
+		t.Fatal(err)
+	}
 	if !m.handleUpdate(ctx, update) || len(m.avatars) != 1 {
 		t.Fatal("entrada sem captcha não enfileirada")
 	}
@@ -74,12 +81,12 @@ func TestAvatarJoin(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM macunaima_group_events WHERE group_id=-1 AND kind='Avatar suspeito'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("alertas: %d, %v", count, err)
 	}
-	reserve := func(id int64, key string) error { return m.reserveRequest(ctx, &avatarReservation{id, key}) }
+	reserve := func(id int64, key string) error { return m.reserveRequest(ctx, geminiRequest{groupID: id, photo: key}) }
 	if !errors.Is(reserve(-1, "second"), errGeminiBudgetExhausted) {
 		t.Fatal("cota global ignorada")
 	}
 	m.geminiQuota.requestsPerDay = 10
-	for _, a := range []avatarReservation{{-1, "unique"}, {-2, "second"}} {
+	for _, a := range []geminiRequest{{groupID: -1, photo: "unique"}, {groupID: -2, photo: "second"}} {
 		if !errors.Is(reserve(a.groupID, a.photo), errGeminiBudgetExhausted) {
 			t.Fatal("repetição ou grupo desativado")
 		}

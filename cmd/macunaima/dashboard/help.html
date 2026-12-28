@@ -10,31 +10,36 @@
   <section class="card">
     <h2>Regras do grupo</h2>
     <p>Envie <code>/regras</code> no grupo para consultar as regras. Todos podem ler o texto. Se ainda não houver regras, o bot avisa.</p>
-    <p>No painel, abra <a href="{{.BasePath}}/#grupos">Grupos</a>, escolha as preferências do grupo e abra <strong>Regras do grupo</strong>. Escreva até 4.096 caracteres em texto simples e clique em <strong>Salvar preferências</strong>. Para remover as regras, limpe o campo e salve.</p>
+    <p>No painel, abra <a href="{{.BasePath}}/#grupos">Grupos</a>, escolha as preferências do grupo e abra <strong>Regras do grupo</strong>. Escreva até 4.096 caracteres com Markdown e emojis, se desejar, e clique em <strong>Salvar preferências</strong>. Para remover as regras, limpe o campo e salve.</p>
     <p>No Telegram, administradores podem enviar <code>/config</code> no grupo e escolher <strong>Regras do grupo → Editar regras</strong> no privado. Responda com o texto completo ou use <code>/cancelar</code>. Para excluir, toque em <strong>Remover regras</strong> e confirme.</p>
   </section>
 
   <section class="card">
     <h2>Agenda de hoje e amanhã</h2>
-    <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot busca até oito atrações para os dois dias, separadas por data local em portais regionais e agendas oficiais. Confira o horário e o local no link de cada fonte.</p>
-    <p>Na cidade do grupo, a busca inclui shows, festas, feiras, teatro, stand-up e outros eventos abertos ao público. Filmes em cartaz e aparições públicas de celebridades também podem incluir cidades da mesma região geográfica imediata do IBGE.</p>
+    <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot mostra até oito atrações de hoje e amanhã, separadas por data local. Confira os horários na fonte.</p>
+    {{if .Ticketmaster}}
+    <p>Este painel usa a Ticketmaster. A agenda inclui apenas eventos do catálogo na cidade do grupo e não consome cota do Gemini.</p>
+    {{else if .SpamReady}}
+    <p>A busca usa o Gemini com Pesquisa Google quando o filtro de spam ou de nudez está ativo. Para cinema e aparições públicas de celebridades, a busca também inclui municípios da mesma região geográfica imediata.</p>
+    {{else}}
+    <p>Sem chave de consulta, o bot oferece links de pesquisa para a cidade do grupo.</p>
+    {{end}}
     <details>
       <summary>Como o bot escolhe a cidade?</summary>
       <p>O endereço do grupo no formato cidade_UF tem prioridade. Por exemplo, <code>@campo_grande_ms</code> indica Campo Grande/MS. O bot também consulta o nome e a descrição. Se houver cidades homônimas, inclua a UF, como em <strong>Bonito/MS</strong>.</p>
-      <p>O bot identifica a cidade localmente e envia ao Gemini a cidade, a UF e a data. Cada grupo pode reutilizar sua agenda por até 30 minutos no mesmo dia.</p>
+      <p>O bot identifica a cidade localmente e usa a cidade, a UF e as datas na busca. Cada grupo pode reutilizar sua agenda por até 30 minutos no mesmo dia.</p>
     </details>
     <details>
       <summary>Por que a agenda não apareceu?</summary>
-      <p>O bot avisa quando não identifica a cidade ou não encontra atrações com fonte para as datas pesquisadas. Se a consulta estiver indisponível, confira o acesso à Pesquisa Google no Gemini.</p>
-      <p>Se o limite de consultas for atingido, o bot espera a liberação da cota e tenta novamente. Não é preciso repetir o comando. Pedidos pendentes do mesmo grupo recebem uma única resposta. Se o bot reiniciar durante a espera, envie <code>/role</code> de novo.</p>
-      {{if not .SpamReady}}<p>Esta instalação está sem a chave <code>GEMINI_API_KEY</code>, necessária para a consulta.</p>{{end}}
+      <p>Se a cidade estiver identificada, mas a busca falhar ou não encontrar atrações confirmadas, o bot oferece links para pesquisar hoje e amanhã.</p>
+      <p>O bot pode repetir uma consulta ao Gemini uma vez se a espera por cota for de até 15 segundos. Quando a agenda recebe HTTP 429, a pausa do comando não bloqueia a moderação no painel.</p>
     </details>
   </section>
 
   <section class="card">
     <h2>Como acompanhar as ações do bot</h2>
     <p>Abra <strong>Logs do grupo</strong> nas preferências ou consulte os <a href="{{.BasePath}}/logs">logs globais</a>. Cada evento indica o estado da publicação no canal de logs do grupo.</p>
-    <p>Para acompanhar um <code>/role</code>, procure o número da mensagem do comando. Se a cota acabar, o registro de espera mostra a duração e o horário previsto da próxima tentativa em UTC. A retomada, o resultado e a entrega da resposta aparecem em registros separados.</p>
+    <p>Para acompanhar um <code>/role</code>, procure o número da mensagem do comando. Para esperas curtas, o registro mostra o horário previsto da próxima tentativa em UTC. A retomada, o resultado e a entrega da resposta aparecem em registros separados.</p>
   </section>
 
   <section class="card">

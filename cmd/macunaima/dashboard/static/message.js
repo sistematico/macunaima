@@ -1,7 +1,7 @@
 const messageForm = document.getElementById("group-message");
 messageForm?.addEventListener("submit", async event => {
   event.preventDefault();
-  const button = messageForm.querySelector("button");
+  const button = messageForm.querySelector('button[type="submit"]');
   if (button.disabled) return;
   const field = messageForm.elements.message;
   const status = messageForm.querySelector('[role="status"]');
@@ -25,6 +25,7 @@ messageForm?.addEventListener("submit", async event => {
     });
     if (response.status === 204) {
       field.value = "";
+      field.dispatchEvent(new Event("input", {bubbles: true}));
       show("success", "Mensagem enviada.");
     } else if ([403, 404, 409].includes(response.status)) {
       show("error", "Copie o texto e reabra o grupo para confirmar o destino.");

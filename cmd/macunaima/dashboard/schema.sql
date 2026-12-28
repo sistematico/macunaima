@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS macunaima_gemini_quota (
     next_request_at timestamptz NOT NULL DEFAULT '-infinity'
 );
 
+ALTER TABLE macunaima_gemini_quota
+    ADD COLUMN IF NOT EXISTS role_after timestamptz NOT NULL DEFAULT '-infinity';
+
 INSERT INTO macunaima_gemini_quota DEFAULT VALUES ON CONFLICT DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS macunaima_welcome_captchas (
@@ -206,3 +209,19 @@ CREATE TABLE IF NOT EXISTS macunaima_welcome_deletions (
     PRIMARY KEY (group_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS macunaima_welcome_due ON macunaima_welcome_deletions (delete_at);
+
+CREATE TABLE IF NOT EXISTS macunaima_discovered_groups (
+    group_id bigint PRIMARY KEY CHECK (group_id < 0),
+    title text NOT NULL DEFAULT '',
+    bot_status text NOT NULL DEFAULT '',
+    last_seen timestamptz,
+    check_after timestamptz NOT NULL DEFAULT '-infinity'
+);
+
+INSERT INTO macunaima_discovered_groups (group_id)
+SELECT group_id FROM macunaima_ban_groups WHERE group_id < 0
+ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE VIEW macunaima_unregistered_groups AS
+    SELECT d.* FROM macunaima_discovered_groups d
+    WHERE NOT EXISTS (SELECT FROM macunaima_groups g WHERE g.id = d.group_id);

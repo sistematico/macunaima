@@ -27,7 +27,7 @@ func testGeminiQuota(t *testing.T, m moderator) {
 		t.Fatal(err)
 	}
 	m.geminiQuota = geminiQuota{requestInterval: 12 * time.Second, requestsPerDay: 1}
-	if _, err := m.detectSpam(ctx, "mensagem de teste", false, false); err == nil || !strings.Contains(err.Error(), "429") {
+	if _, err := m.detectSpam(ctx, -101, "mensagem de teste", false, false); err == nil || !strings.Contains(err.Error(), "429") {
 		t.Fatalf("esperava registrar a resposta 429: %v", err)
 	}
 	var requests int
@@ -40,7 +40,7 @@ func testGeminiQuota(t *testing.T, m moderator) {
 	}
 
 	m.geminiQuota.requestsPerDay = 2
-	if _, err := m.detectSpam(ctx, "pausa ativa", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
+	if _, err := m.detectSpam(ctx, -101, "pausa ativa", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
 		t.Fatalf("esperava preservar a pausa: %v", err)
 	}
 
@@ -48,14 +48,14 @@ func testGeminiQuota(t *testing.T, m moderator) {
 		t.Fatal(err)
 	}
 	m.geminiQuota.requestsPerDay = 1
-	if _, err := m.detectSpam(ctx, "orçamento diário esgotado", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
+	if _, err := m.detectSpam(ctx, -101, "orçamento diário esgotado", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
 		t.Fatalf("esperava respeitar o orçamento diário: %v", err)
 	}
 	m.geminiQuota.requestsPerDay = 3
-	if err := m.reserveGeminiRequest(ctx); err != nil {
+	if err := m.reserveRequest(ctx, geminiRequest{groupID: -101, spamOnly: true}); err != nil {
 		t.Fatalf("esperava reservar depois da pausa: %v", err)
 	}
-	if _, err := m.detectSpam(ctx, "intervalo mínimo ativo", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
+	if _, err := m.detectSpam(ctx, -101, "intervalo mínimo ativo", false, false); !errors.Is(err, errGeminiBudgetExhausted) {
 		t.Fatalf("esperava respeitar o intervalo entre chamadas: %v", err)
 	}
 	if calls != 1 {
@@ -65,6 +65,9 @@ func testGeminiQuota(t *testing.T, m moderator) {
 
 func TestGeminiUnavailable(t *testing.T) {
 	db := openDashboardTestDB(t)
+	if _, err := db.Exec(t.Context(), `INSERT INTO macunaima_groups(id,title,spam_enabled) VALUES(-101,'Grupo',true)`); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name       string
 		disconnect bool
@@ -108,7 +111,7 @@ func TestGeminiUnavailable(t *testing.T) {
 					}, nil
 				})},
 			}
-			spam, err := m.detectSpam(ctx, "mensagem de teste", false, false)
+			spam, err := m.detectSpam(ctx, -101, "mensagem de teste", false, false)
 			if tc.recover {
 				if err != nil || !spam {
 					t.Fatalf("esperava veredito após a nova tentativa, spam=%v, erro=%v", spam, err)
@@ -122,5 +125,54 @@ func TestGeminiUnavailable(t *testing.T) {
 				t.Fatalf("esperava %d chamadas reservadas, chamadas=%d, reservas=%d, erro=%v", tc.wantCalls, calls, requests, err)
 			}
 		})
+	}
+}
+
+func TestGeminiGroupFilters(t *testing.T) {
+	ctx := t.Context()
+	db := openDashboardTestDB(t)
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title,spam_enabled,nudity_enabled,avatar_limit)
+ VALUES(-1,'Desligado',false,false,5),(-2,'Spam',true,false,0),(-3,'Nudez',false,true,0)`); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	m := moderator{store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestsPerDay: 10}}
+	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/getChat") {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"username":"campo_grande_ms"}}`))}, nil
+		}
+		if r.URL.Host != "generativelanguage.googleapis.com" {
+			t.Fatal("requisição inesperada")
+		}
+		calls++
+		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+	})}
+	m.checkAvatar(ctx, avatarJob{-1, 42})
+	result := m.todayRole(ctx, telegramMessage{Chat: telegramChat{ID: -1}}, nil, time.Now())
+	if !result.retryAt.IsZero() || !strings.Contains(result.text, "desativadas") {
+		t.Fatal(result)
+	}
+	for _, request := range []geminiRequest{{groupID: -1, photo: "foto"}, {groupID: -1, spamOnly: true}, {groupID: -3, spamOnly: true}, {groupID: -4}} {
+		if _, err := m.requestGemini(ctx, nil, request); !errors.Is(err, errGeminiDisabled) {
+			t.Fatalf("%+v: %v", request, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("chamadas indevidas: %d", calls)
+	}
+	m.auditGeminiRetry = func(error, time.Duration) {
+		if _, err := db.Exec(ctx, "UPDATE macunaima_groups SET spam_enabled=false WHERE id=-2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.detectSpam(ctx, -2, "teste", false, false); !errors.Is(err, errGeminiDisabled) {
+		t.Fatal(err)
+	}
+	var requests, photos int
+	if err := db.QueryRow(ctx, `SELECT requests,cardinality(avatar_photos) FROM macunaima_gemini_quota, macunaima_groups WHERE id=-1`).Scan(&requests, &photos); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 || calls != 1 || photos != 0 {
+		t.Fatalf("reservas=%d chamadas=%d fotos=%d", requests, calls, photos)
 	}
 }

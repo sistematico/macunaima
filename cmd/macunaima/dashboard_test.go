@@ -195,6 +195,13 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if !strings.Contains(page, `href="/macunaima/groups/-101/logs"`) || !strings.Contains(page, `action="/macunaima/groups/-101/messages"`) || do("GET", "/static/message.js", nil, false).Code != 200 {
 		t.Fatal("links ou recursos ausentes no painel do grupo")
 	}
+	if strings.Count(page, `aria-label="Formatação Markdown"`) != 3 || strings.Count(page, `data-emoji`) < 5 || do("GET", "/static/emoji.js", nil, false).Code != http.StatusOK {
+		t.Fatal("editores Markdown ou seletores de emoji ausentes")
+	}
+	preview := do("POST", "/groups/-101/preview", url.Values{"csrf": {panel.csrf}, "welcome_text": {"**Olá** 👋 <teste>"}}, false)
+	if preview.Code != http.StatusOK || preview.Body.String() != "<b>Olá</b> 👋 &lt;teste&gt;" {
+		t.Fatalf("prévia: %d %q", preview.Code, preview.Body.String())
+	}
 	outgoing := url.Values{"group_id": {"-101"}, "csrf": {panel.csrf}, "message": {"  "}}
 	if response := do("POST", "/groups/-101/messages", outgoing, false); response.Code != 422 || warningText != "" {
 		t.Fatal("mensagem vazia aceita")
@@ -203,7 +210,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if response := do("POST", "/groups/meugrupo/messages", outgoing, false); response.Code != 409 || warningText != "" {
 		t.Fatal("destino divergente aceito")
 	}
-	if response := do("POST", "/groups/-101/messages", outgoing, false); response.Code != 303 || warningText != "Olá!\n<teste> **texto**" {
+	if response := do("POST", "/groups/-101/messages", outgoing, false); response.Code != 303 || warningText != "Olá!\n&lt;teste&gt; <b>texto</b>" {
 		t.Fatalf("envio: %d %q", response.Code, warningText)
 	}
 	warningText = ""

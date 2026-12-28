@@ -13,7 +13,7 @@ import (
 func TestWelcomeMarkdown(t *testing.T) {
 	text := "**Olá** @campo_grande_ms _pessoal_ ~~oi~~ `<script>` [Regras](https://example.org/?a=1&b=2) [x](javascript:alert) <i>"
 	want := `<b>Olá</b> @campo_grande_ms <i>pessoal</i> <s>oi</s> <code>&lt;script&gt;</code> <a href="https://example.org/?a=1&amp;b=2">Regras</a> [x](javascript:alert) &lt;i&gt;`
-	if got := welcomeHTML(text); got != want {
+	if got := markdownHTML(text); got != want {
 		t.Fatal(got)
 	}
 	for _, tc := range []struct {

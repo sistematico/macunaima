@@ -329,6 +329,10 @@ func (m moderator) reply(ctx context.Context, message *telegramMessage, text str
 func (m moderator) replyForGroup(ctx context.Context, message *telegramMessage, groupID int64, command, text string) {
 	params := chatParams(message.Chat.ID)
 	params.Set("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, message.ID))
+	if command == "/regras" {
+		params.Set("parse_mode", "HTML")
+		text = markdownHTML(text)
+	}
 	id, err := m.postMessage(ctx, params, text)
 	originID := message.ID
 	if groupID != message.Chat.ID {

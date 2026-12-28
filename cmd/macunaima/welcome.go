@@ -41,12 +41,12 @@ func readWelcome(form url.Values, previous welcomeSettings) (welcomeSettings, st
 }
 
 // Translate only the supported Markdown spans. Everything else stays literal.
-var welcomeSpan = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|\\b_[^_\\n]+_\\b|~~[^~\\n]+~~|\x60[^\x60\\n]+\x60|\\[[^\\]\\n]+\\]\\(https?://[^\\s()]+\\)")
+var markdownSpan = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|\\b_[^_\\n]+_\\b|~~[^~\\n]+~~|\x60[^\x60\\n]+\x60|\\[[^\\]\\n]+\\]\\(https?://[^\\s()]+\\)")
 
-func welcomeHTML(text string) string {
+func markdownHTML(text string) string {
 	var b strings.Builder
 	last := 0
-	for _, span := range welcomeSpan.FindAllStringIndex(text, -1) {
+	for _, span := range markdownSpan.FindAllStringIndex(text, -1) {
 		b.WriteString(html.EscapeString(text[last:span[0]]))
 		token := text[span[0]:span[1]]
 		last = span[1]
@@ -74,13 +74,13 @@ func welcomeHTML(text string) string {
 	return b.String()
 }
 
-func previewWelcome(w http.ResponseWriter, r *http.Request) {
+func previewMarkdown(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	text := r.PostForm.Get("welcome_text")
 	if strings.TrimSpace(text) == "" {
 		text = "Digite uma mensagem para ver a prévia."
 	}
-	_, _ = w.Write([]byte(welcomeHTML(text)))
+	_, _ = w.Write([]byte(markdownHTML(text)))
 }
 
 func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
@@ -91,7 +91,7 @@ func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
 	params := chatParams(group.ID)
 	params.Set("parse_mode", "HTML")
 	params.Set("link_preview_options", `{"is_disabled":true}`)
-	id, err := m.postMessage(ctx, params, welcomeHTML(w.Text))
+	id, err := m.postMessage(ctx, params, markdownHTML(w.Text))
 	if err != nil {
 		m.record(ctx, group, 0, "Falha ao enviar boas-vindas", err.Error())
 		return

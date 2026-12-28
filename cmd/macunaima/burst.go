@@ -84,7 +84,7 @@ func (m moderator) analyzeBurst(ctx context.Context, group dashboardGroup, burst
 	m.auditGeminiRetry = func(err error, delay time.Duration) {
 		m.record(ctx, group, last, "Nova tentativa de análise de spam", fmt.Sprintf("%s · espera de %s.", err, delay))
 	}
-	spam, err := m.detectSpam(ctx, input, group.InspectLinks, hasLink)
+	spam, err := m.detectSpam(ctx, group.ID, input, group.InspectLinks, hasLink)
 	if errors.Is(err, errGeminiBudgetExhausted) {
 		if !burst.waitingQuota {
 			m.record(ctx, group, last, "Análise de spam aguardando cota", "Nova tentativa em "+burstRetry.String()+".")
@@ -100,6 +100,8 @@ func (m moderator) analyzeBurst(ctx context.Context, group dashboardGroup, burst
 		detail = fmt.Sprintf("Sequência de %d mensagens do mesmo autor.", count)
 	}
 	switch {
+	case errors.Is(err, errGeminiDisabled):
+		m.record(ctx, group, last, "Análise de spam cancelada", "Configuração do grupo alterada.")
 	case err != nil:
 		m.record(ctx, group, last, "Falha na análise de spam", err.Error())
 	case spam:
