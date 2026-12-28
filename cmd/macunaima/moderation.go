@@ -52,8 +52,9 @@ type telegramUser struct {
 }
 
 type telegramChat struct {
-	ID   int64  `json:"id"`
-	Type string `json:"type"`
+	Username string `json:"username"`
+	ID       int64  `json:"id"`
+	Type     string `json:"type"`
 }
 
 type telegramFile struct {
@@ -136,6 +137,15 @@ func (m moderator) run(ctx context.Context) {
 	}()
 	defer func() { <-bansSynced }()
 
+	welcomesDone := make(chan struct{})
+	go func() {
+		defer close(welcomesDone)
+		for ctx.Err() == nil {
+			m.deleteDueWelcomes(ctx)
+			pause(ctx, 10*time.Second)
+		}
+	}()
+	defer func() { <-welcomesDone }()
 	poller := *m.client
 	poller.Timeout = 35 * time.Second
 	params := url.Values{"timeout": {"10"}, "limit": {"10"}, "allowed_updates": {`["message","edited_message","chat_member","my_chat_member","callback_query"]`}}
@@ -209,8 +219,12 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 		if err != nil {
 			return false
 		}
-		if change.Chat.Type == "supergroup" && group.CaptchaEnabled && group.LogChannelID != 0 && !m.startCaptcha(ctx, update.ID, *change, group) {
-			return false
+		if change.Chat.Type == "supergroup" && group.CaptchaEnabled && group.LogChannelID != 0 {
+			if !m.startCaptcha(ctx, update.ID, *change, group) {
+				return false
+			}
+		} else {
+			m.sendWelcome(ctx, group)
 		}
 		if group.AvatarLimit > 0 && m.geminiKey != "" {
 			select {
@@ -267,6 +281,11 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 			log.Printf("grupo=%d mensagem=%d falha ao consultar preferências", message.Chat.ID, message.ID)
 		}
 		return false
+	}
+	if username := groupUsername(message.Chat.Username); username != group.Username {
+		if _, err := m.store.db.Exec(ctx, "UPDATE macunaima_groups SET username = $1 WHERE id = $2 AND username = $3", username, group.ID, group.Username); err != nil {
+			log.Printf("grupo=%d falha ao atualizar nome público", group.ID)
+		}
 	}
 	if message.EditDate == 0 && m.handleCommand(ctx, group, message, started) {
 		return true

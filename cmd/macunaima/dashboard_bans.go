@@ -13,6 +13,7 @@ const banEndLayout = "2006-01-02T15:04"
 
 type dashboardBan struct {
 	GroupID, UserID int64
+	GroupKey        string
 	GroupTitle      string
 	Reason          string
 	Until           *time.Time
@@ -39,14 +40,14 @@ func (d dashboard) showBans(w http.ResponseWriter, r *http.Request, status int, 
 	view := dashboardView{Error: message, BanPage: true, BanChanged: r.URL.Query().Get("changed") == "1"}
 	ctx := r.Context()
 	rows, err := d.store.db.Query(ctx, `
-		SELECT b.group_id, b.user_id, g.title, b.reason, to_timestamp(NULLIF(b.until_date, 0)), b.is_global
-		FROM macunaima_bans b JOIN macunaima_groups g ON g.id = b.group_id
+		SELECT b.group_id, b.user_id, g.title, g.group_key, b.reason, to_timestamp(NULLIF(b.until_date, 0)), b.is_global
+		FROM macunaima_bans b JOIN macunaima_dashboard_groups g ON g.id = b.group_id
 		WHERE b.until_date = 0 OR b.until_date > extract(epoch FROM now())
 		ORDER BY b.is_global DESC, lower(g.title), b.group_id, b.user_id`)
 	if err == nil {
 		view.Bans, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardBan, error) {
 			var ban dashboardBan
-			err := row.Scan(&ban.GroupID, &ban.UserID, &ban.GroupTitle, &ban.Reason, &ban.Until, &ban.Global)
+			err := row.Scan(&ban.GroupID, &ban.UserID, &ban.GroupTitle, &ban.GroupKey, &ban.Reason, &ban.Until, &ban.Global)
 			return ban, err
 		})
 	}

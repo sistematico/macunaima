@@ -276,6 +276,9 @@ func (m moderator) finishCaptcha(ctx context.Context, group dashboardGroup, chal
 		return applied, false
 	}
 	m.deleteCaptchaPrompt(ctx, challenge)
+	if applied && challenge.Outcome == captchaApproved {
+		m.sendWelcome(ctx, group)
+	}
 	event := challenge.Outcome
 	detail := fmt.Sprintf("Usuário %d", challenge.UserID)
 	if !applied && event != captchaCanceled {

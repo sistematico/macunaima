@@ -128,7 +128,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 				case "-101", "@gruporio":
 					result = `{"id":-101,"title":"Grupo Rio","type":"supergroup"}`
 				case "-202", "@meugrupo":
-					result = `{"id":-202,"title":"Grupo Serra","type":"supergroup"}`
+					result = `{"id":-202,"title":"Grupo Serra","username":"MeuGrupo","type":"supergroup"}`
 				case "-303", "@meucanal":
 					result = `{"id":-303,"type":"channel"}`
 				case "@semadmin":
@@ -177,15 +177,37 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	}
 
 	for _, group := range []struct{ input, id string }{
-		{"-101", "-101"}, {"@meugrupo", "-202"}, {"@gruporio", "-101"},
+		{"-101", "-101"}, {"@meugrupo", "meugrupo"}, {"@gruporio", "-101"},
 	} {
 		response := do("POST", "/groups", url.Values{"chat_id": {group.input}, "csrf": {panel.csrf}}, true)
 		if response.Code != 200 || response.Header().Get("HX-Redirect") != basePath+"/groups/"+group.id {
 			t.Fatalf("cadastro de %s: %d %s", group.input, response.Code, response.Body)
 		}
 	}
+	if response := do("GET", "/groups/MeuGrupo", nil, false); response.Code != 200 || !strings.Contains(response.Body.String(), `action="/macunaima/groups/meugrupo"`) {
+		t.Fatalf("preferências por nome: %d", response.Code)
+	}
+	if response := do("POST", "/groups/meugrupo", url.Values{"csrf": {panel.csrf}, "group_id": {"-101"}}, true); response.Code != http.StatusConflict {
+		t.Fatalf("formulário de outro grupo: %d", response.Code)
+	}
+	page := do("GET", "/groups/-101", nil, false).Body.String()
+	if !strings.Contains(page, `href="/macunaima/groups/-101/logs"`) || !strings.Contains(page, `action="/macunaima/groups/-101/messages"`) || do("GET", "/static/message.js", nil, false).Code != 200 {
+		t.Fatal("links ou recursos ausentes no painel do grupo")
+	}
+	outgoing := url.Values{"group_id": {"-101"}, "csrf": {panel.csrf}, "message": {"  "}}
+	if response := do("POST", "/groups/-101/messages", outgoing, false); response.Code != 422 || warningText != "" {
+		t.Fatal("mensagem vazia aceita")
+	}
+	outgoing.Set("message", "Olá!\r\n<teste> **texto**")
+	if response := do("POST", "/groups/meugrupo/messages", outgoing, false); response.Code != 409 || warningText != "" {
+		t.Fatal("destino divergente aceito")
+	}
+	if response := do("POST", "/groups/-101/messages", outgoing, false); response.Code != 303 || warningText != "Olá!\n<teste> **texto**" {
+		t.Fatalf("envio: %d %q", response.Code, warningText)
+	}
+	warningText = ""
 	nativeRegistration := do("POST", "/groups", url.Values{"chat_id": {"@meugrupo"}, "csrf": {panel.csrf}}, false)
-	if nativeRegistration.Code != http.StatusSeeOther || nativeRegistration.Header().Get("Location") != basePath+"/groups/-202" {
+	if nativeRegistration.Code != http.StatusSeeOther || nativeRegistration.Header().Get("Location") != basePath+"/groups/meugrupo" {
 		t.Fatalf("cadastro sem HTMX: %d %s", nativeRegistration.Code, nativeRegistration.Body)
 	}
 	for _, group := range []struct{ input, errorText string }{
@@ -217,7 +239,6 @@ func TestDashboardGroupIsolation(t *testing.T) {
 			!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="1440" value="12"`) ||
 			!strings.Contains(body, `name="captcha_choices" min="2" max="6" value="6"`) ||
 			!strings.Contains(body, `name="captcha_reentry_minutes" min="1" max="1440" value="90"`) ||
-			!strings.Contains(body, `href="/macunaima/groups/-101/logs"`) ||
 			strings.Contains(body, "Preferências atualizadas") {
 			t.Fatalf("salvar preferências: %d %s", response.Code, body)
 		}
@@ -228,7 +249,13 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		t.Fatalf("logs após salvar preferências: %d %s", logs.Code, body)
 	}
 
-	other := do("GET", "/groups/-202", nil, false)
+	for _, suffix := range []string{"", "/logs?cursor=42"} {
+		redirect := do("GET", "/groups/-202"+suffix, nil, false)
+		if redirect.Code != http.StatusFound || redirect.Header().Get("Location") != basePath+"/groups/meugrupo"+suffix {
+			t.Fatalf("redirecionamento por ID: %d %s", redirect.Code, redirect.Header().Get("Location"))
+		}
+	}
+	other := do("GET", "/groups/meugrupo", nil, false)
 	if body := other.Body.String(); other.Code != 200 ||
 		!strings.Contains(body, `value="3"`) ||
 		!strings.Contains(body, `name="captcha_timeout_minutes" min="1" max="1440" value="5"`) ||
@@ -312,7 +339,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 		strings.Contains(body, "Promoção <b>spam</b>") {
 		t.Fatalf("conteúdo removido nos logs do grupo: %d %s", groupLogs.Code, body)
 	}
-	otherLogs := do("GET", "/groups/-202/logs", nil, false)
+	otherLogs := do("GET", "/groups/meugrupo/logs", nil, false)
 	if body := otherLogs.Body.String(); otherLogs.Code != http.StatusOK || strings.Contains(body, "Promoção") {
 		t.Fatalf("conteúdo em logs de outro grupo: %d %s", otherLogs.Code, body)
 	}
@@ -361,7 +388,7 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if body := global.Body.String(); global.Code != 200 ||
 		!strings.Contains(body, "Publicado após falha") || strings.Contains(body, "Promoção") ||
 		!strings.Contains(body, `href="/macunaima/groups/-101/logs">Grupo Rio`) ||
-		!strings.Contains(body, `href="/macunaima/groups/-202/logs">Grupo Serra`) {
+		!strings.Contains(body, `href="/macunaima/groups/meugrupo/logs">Grupo Serra`) {
 		t.Fatalf("logs globais após publicação: %d %s", global.Code, body)
 	}
 

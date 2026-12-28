@@ -1,7 +1,7 @@
 {{define "logs"}}
 {{template "head" .}}
 {{if .Group.ID}}
-<nav class="topline" aria-label="Navegação do grupo"><a href="{{.BasePath}}/groups/{{.Group.ID}}">← Voltar às preferências</a><a href="{{.BasePath}}/logs">Logs globais</a></nav>
+<nav class="topline" aria-label="Navegação do grupo"><a href="{{.BasePath}}/groups/{{.Group.Key}}">← Voltar às preferências</a><a href="{{.BasePath}}/logs">Logs globais</a></nav>
 {{end}}
 <header class="detail-head">
   <span class="detail-icon" aria-hidden="true"><span class="nav-icon logs-icon"></span></span>
@@ -25,7 +25,7 @@
       {{if or (not $.Group.ID) .MessageID .ChannelID}}
       <div class="event-meta">
         {{if not $.Group.ID}}
-        <small><a class="group-link" href="{{$.BasePath}}/groups/{{.GroupID}}/logs">{{.GroupTitle}}</a> <code>{{.GroupID}}</code></small>
+        <small><a class="group-link" href="{{$.BasePath}}/groups/{{.GroupKey}}/logs">{{.GroupTitle}}</a> <code>{{.GroupID}}</code></small>
         {{end}}
         {{if .MessageID}}<small>Mensagem {{.MessageID}}</small>{{end}}
         {{if .ChannelID}}

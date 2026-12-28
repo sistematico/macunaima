@@ -183,3 +183,24 @@ CREATE TABLE IF NOT EXISTS macunaima_member_warnings (
 
 CREATE INDEX IF NOT EXISTS macunaima_member_warnings_user
     ON macunaima_member_warnings (group_id, user_id, id);
+
+ALTER TABLE macunaima_groups ADD COLUMN IF NOT EXISTS username text NOT NULL DEFAULT '';
+
+-- A username can be reassigned before both groups send another update.
+CREATE OR REPLACE VIEW macunaima_dashboard_groups AS
+SELECT id, title, spam_enabled, nudity_enabled, warning_limit,
+       CASE WHEN username <> '' AND count(*) OVER (PARTITION BY username) = 1
+            THEN username ELSE id::text END AS group_key
+FROM macunaima_groups;
+
+ALTER TABLE macunaima_groups ADD COLUMN IF NOT EXISTS welcome jsonb NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS macunaima_welcome_deletions (
+    group_id bigint NOT NULL REFERENCES macunaima_groups (id) ON DELETE CASCADE,
+    message_id bigint NOT NULL,
+    delete_at timestamptz NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    expires_at timestamptz NOT NULL DEFAULT now() + interval '48 hours',
+    PRIMARY KEY (group_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS macunaima_welcome_due ON macunaima_welcome_deletions (delete_at);

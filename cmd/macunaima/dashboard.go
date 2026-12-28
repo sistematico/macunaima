@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -74,6 +75,7 @@ type dashboardView struct {
 	Error            string
 	RegisterError    string
 	Saved            bool
+	MessageSent      bool
 	ChannelInput     string
 	DefaultChannelID int64
 	SpamReady        bool
@@ -134,8 +136,10 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", d.overview)
 	mux.HandleFunc("POST /groups", d.register)
+	mux.HandleFunc("POST /groups/{id}/preview", previewWelcome)
 	mux.HandleFunc("GET /groups/{id}", d.group)
 	mux.HandleFunc("POST /groups/{id}", d.save)
+	mux.HandleFunc("POST /groups/{id}/messages", d.sendGroupMessage)
 	mux.HandleFunc("GET /groups/{id}/logs", d.logs)
 	mux.HandleFunc("GET /logs", d.logs)
 	mux.HandleFunc("GET /bans", d.bans)
@@ -144,6 +148,8 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("POST /warnings/{id}/remove", d.removeWarning)
 	mux.HandleFunc("GET /static/panel.css", dashboardAsset("dashboard/static/panel.css"))
 	mux.HandleFunc("GET /static/captcha.js", dashboardAsset("dashboard/static/captcha.js"))
+	mux.HandleFunc("GET /static/welcome.js", dashboardAsset("dashboard/static/welcome.js"))
+	mux.HandleFunc("GET /static/message.js", dashboardAsset("dashboard/static/message.js"))
 	mux.HandleFunc("GET /static/htmx-4.0.2.min.js", dashboardAsset("dashboard/static/htmx-4.0.2.min.js"))
 	mux.HandleFunc("GET /static/macunaima.jpg", dashboardAsset("dashboard/static/macunaima-640x360.jpg"))
 
@@ -247,7 +253,13 @@ func (d dashboard) register(w http.ResponseWriter, r *http.Request) {
 		}
 		if message == "" {
 			if err := d.store.register(r.Context(), group); err == nil {
-				location := d.basePath + "/groups/" + strconv.FormatInt(id, 10)
+				key := strconv.FormatInt(id, 10)
+				if group.Username != "" {
+					if _, resolved, err := d.store.groupRoute(r.Context(), key); err == nil {
+						key = resolved
+					}
+				}
+				location := d.basePath + "/groups/" + key
 				if r.Header.Get("HX-Request") == "true" {
 					w.Header().Set("HX-Redirect", location)
 					w.WriteHeader(http.StatusOK)
@@ -284,9 +296,10 @@ func (d dashboard) telegramGroup(parent context.Context, reference string, expec
 		params.Set("chat_id", strconv.FormatInt(expectedID, 10))
 	}
 	var chat struct {
-		ID    int64  `json:"id"`
-		Title string `json:"title"`
-		Type  string `json:"type"`
+		ID       int64  `json:"id"`
+		Title    string `json:"title"`
+		Username string `json:"username"`
+		Type     string `json:"type"`
 	}
 	if err := d.telegram.get(ctx, d.client, d.token, "getChat", params, &chat); err != nil {
 		return dashboardGroup{}, "O Telegram não retornou o grupo. Confira o ID ou o @nome de usuário e se o bot foi adicionado."
@@ -295,7 +308,7 @@ func (d dashboard) telegramGroup(parent context.Context, reference string, expec
 		(chat.Type != "group" && chat.Type != "supergroup") {
 		return dashboardGroup{}, "Use o ID ou o @nome de usuário de um grupo ou supergrupo do Telegram."
 	}
-	group := dashboardGroup{ID: chat.ID, Title: chat.Title}
+	group := dashboardGroup{ID: chat.ID, Title: chat.Title, Username: groupUsername(chat.Username)}
 	params.Set("chat_id", strconv.FormatInt(group.ID, 10))
 	params.Set("user_id", strconv.FormatInt(d.bot.ID, 10))
 	var member struct {
@@ -336,17 +349,16 @@ func (d dashboard) save(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *groupSettings) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id >= 0 {
-		http.NotFound(w, r)
+	group, err, handled := d.routeGroup(w, r, "")
+	if handled {
 		return
 	}
-	group, err := d.store.settings(r.Context(), id)
+	id, key := group.ID, group.Key
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.NotFound(w, r)
 		return
 	}
-	view := dashboardView{Group: group}
+	view := dashboardView{Group: group, MessageSent: r.URL.Query().Get("sent") == "1"}
 	if group.LogChannelID != 0 && group.LogChannelID != defaultLogChannelID {
 		view.ChannelInput = strconv.FormatInt(group.LogChannelID, 10)
 	}
@@ -365,6 +377,11 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		settings.SpamPunishment = readPunishment(r.PostForm, "spam", group.SpamPunishment)
 		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
 		settings.Captcha, view.Error = readCaptchaSettings(r.PostForm, group.Captcha)
+		var welcomeError string
+		settings.Welcome, welcomeError = readWelcome(r.PostForm, group.Welcome)
+		if view.Error == "" {
+			view.Error = welcomeError
+		}
 		if view.Error == "" {
 			view.Error = d.validateGroupSettings(r.Context(), group, settings, view.ChannelInput)
 		}
@@ -376,12 +393,13 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 			if err := d.store.save(r.Context(), id, *settings); err != nil {
 				view.Error, status = "Não foi possível salvar as preferências. Tente novamente.", http.StatusServiceUnavailable
 			} else if r.Header.Get("HX-Request") != "true" {
-				http.Redirect(w, r, d.basePath+r.URL.Path+"?saved=1", http.StatusSeeOther)
+				http.Redirect(w, r, d.basePath+"/groups/"+key+"?saved=1", http.StatusSeeOther)
 				return
 			} else {
 				group, err := d.store.settings(r.Context(), id)
 				view.Saved = true
 				if err == nil {
+					group.Key = key
 					view.Group = group
 				}
 			}
@@ -582,4 +600,65 @@ func (d dashboard) validateMemberPunishments(parent context.Context, id int64, c
 		return "Dê ao bot a permissão de banir usuários para usar silêncio ou banimento."
 	}
 	return ""
+}
+
+func groupUsername(name string) string {
+	if !telegramUsernamePattern.MatchString("@" + name) {
+		return ""
+	}
+	return strings.ToLower(name)
+}
+
+func (d dashboard) routeGroup(w http.ResponseWriter, r *http.Request, suffix string) (dashboardGroup, error, bool) {
+	ref := r.PathValue("id")
+	id, key, err := d.store.groupRoute(r.Context(), ref)
+	if err != nil {
+		return dashboardGroup{}, err, false
+	}
+	if r.Method == http.MethodGet && strings.HasPrefix(ref, "-") && ref != key {
+		target := url.URL{Path: d.basePath + "/groups/" + key + suffix, RawQuery: r.URL.RawQuery}
+		http.Redirect(w, r, target.String(), http.StatusFound)
+		return dashboardGroup{}, nil, true
+	}
+	if r.Method == http.MethodPost && ref != strconv.FormatInt(id, 10) && r.PostForm.Get("group_id") != strconv.FormatInt(id, 10) {
+		http.Error(w, "Reabra as preferências do grupo.", http.StatusConflict)
+		return dashboardGroup{}, nil, true
+	}
+	group, err := d.store.settings(r.Context(), id)
+	group.Key = key
+	return group, err, false
+}
+
+func (d dashboard) sendGroupMessage(w http.ResponseWriter, r *http.Request) {
+	group, err, handled := d.routeGroup(w, r, "/messages")
+	if handled {
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Não foi possível consultar o grupo.", http.StatusServiceUnavailable)
+		return
+	}
+	if r.PostForm.Get("group_id") != strconv.FormatInt(group.ID, 10) {
+		http.Error(w, "Confira o grupo de destino.", http.StatusConflict)
+		return
+	}
+	text := strings.ReplaceAll(r.PostForm.Get("message"), "\r\n", "\n")
+	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 4096 {
+		http.Error(w, "Escreva uma mensagem de até 4.096 caracteres.", http.StatusUnprocessableEntity)
+		return
+	}
+	bot := moderator{client: d.client, token: d.token, telegram: d.telegram}
+	if err := bot.sendMessage(r.Context(), chatParams(group.ID), text); err != nil {
+		http.Error(w, "Não foi possível confirmar o envio. Confira o grupo antes de tentar novamente.", http.StatusBadGateway)
+		return
+	}
+	if r.Header.Get("Accept") == "application/json" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, d.basePath+"/groups/"+group.Key+"?sent=1", http.StatusSeeOther)
 }

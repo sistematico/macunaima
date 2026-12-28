@@ -27,6 +27,10 @@ func TestWelcomeCaptcha(t *testing.T) {
 
 	const userID, promptID = 456, 77
 	const groupID, disabledGroupID = -101, -202
+	if _, err := db.Exec(ctx, `UPDATE macunaima_groups SET welcome='{"Enabled":true,"Text":"Olá"}' WHERE id=-101`); err != nil {
+		t.Fatal(err)
+	}
+	welcomes := 0
 	var until int64
 	var deleted, banned, released int
 	var callbackText string
@@ -71,6 +75,14 @@ func TestWelcomeCaptcha(t *testing.T) {
 				status, until = "restricted", date
 			}
 		case "sendMessage":
+			if r.Form.Get("text") == "Olá" {
+				if status != "member" {
+					t.Fatal("boas-vindas antes da aprovação")
+				}
+				welcomes++
+				result = `{"message_id":80}`
+				break
+			}
 			var keyboard struct {
 				Rows [][]struct {
 					Text string `json:"text"`
@@ -204,7 +216,7 @@ func TestWelcomeCaptcha(t *testing.T) {
 		t.Fatal("resposta em outro grupo ou mensagem aceitou o captcha")
 	}
 	click(join.Chat, userID, promptID, challenge.Answer)
-	if released != 1 || deleted != 1 || !strings.Contains(callbackText, "correta") {
+	if welcomes != 1 || released != 1 || deleted != 1 || !strings.Contains(callbackText, "correta") {
 		t.Fatalf("captcha correto não liberou o membro: %q", callbackText)
 	}
 	if _, err := store.captcha(ctx, groupID, userID); !errors.Is(err, pgx.ErrNoRows) {

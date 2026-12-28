@@ -12,6 +12,7 @@ import (
 
 type dashboardWarning struct {
 	ID, GroupID, UserID int64
+	GroupKey            string
 	GroupTitle          string
 	UserName            string
 	Reason              string
@@ -26,15 +27,15 @@ func (d dashboard) warnings(w http.ResponseWriter, r *http.Request) {
 func (d dashboard) showWarnings(w http.ResponseWriter, r *http.Request, status int, message string) {
 	view := dashboardView{Error: message, WarningPage: true, WarningChanged: r.URL.Query().Get("changed") == "1"}
 	rows, err := d.store.db.Query(r.Context(), `
-		SELECT w.id, w.group_id, w.user_id, g.title, w.user_name, w.reason, w.created_at,
+		SELECT w.id, w.group_id, w.user_id, g.title, g.group_key, w.user_name, w.reason, w.created_at,
 		       count(*) OVER (PARTITION BY w.group_id, w.user_id), g.warning_limit
-		FROM macunaima_member_warnings w JOIN macunaima_groups g ON g.id = w.group_id
+		FROM macunaima_member_warnings w JOIN macunaima_dashboard_groups g ON g.id = w.group_id
 		ORDER BY lower(g.title), w.group_id, w.user_id, w.id
 		LIMIT 500`)
 	if err == nil {
 		view.Warnings, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (dashboardWarning, error) {
 			var warning dashboardWarning
-			err := row.Scan(&warning.ID, &warning.GroupID, &warning.UserID, &warning.GroupTitle, &warning.UserName,
+			err := row.Scan(&warning.ID, &warning.GroupID, &warning.UserID, &warning.GroupTitle, &warning.GroupKey, &warning.UserName,
 				&warning.Reason, &warning.CreatedAt, &warning.Count, &warning.Limit)
 			return warning, err
 		})
