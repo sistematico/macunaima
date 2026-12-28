@@ -1,7 +1,12 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"html"
+	"io"
+	"net/http"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -44,5 +49,70 @@ func TestActionAuditCards(t *testing.T) {
 		if content.String() != strings.Repeat("Olá&", 1024)+"[credencial omitida]" {
 			t.Fatalf("mensagem incorreta para %s", kind)
 		}
+	}
+}
+
+func TestCaptchaAuditNames(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	store := dashboardStore{db: db}
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups (id, title, captcha_enabled, log_channel_id)
+		VALUES (-101, 'Grupo <Rio>', true, -303)`); err != nil {
+		t.Fatal(err)
+	}
+	status := "member"
+	var until, card string
+	m := moderator{store: store, bot: telegramBot{ID: 123}}
+	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+		if err := r.ParseForm(); err != nil {
+			return nil, err
+		}
+		result := "true"
+		switch path.Base(r.URL.Path) {
+		case "getChatMember":
+			result = `{"status":"` + status + `","is_member":true,"until_date":` + cmp.Or(until, "0") + `}`
+		case "restrictChatMember":
+			status, until = "restricted", r.Form.Get("until_date")
+		case "sendMessage":
+			result = `{"message_id":77}`
+			if r.Form.Get("chat_id") == "-303" {
+				card = r.Form.Get("text")
+				cancel()
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":` + result + `}`))}, nil
+	})}
+
+	user := telegramUser{ID: 456, FirstName: "Ana", LastName: "Silva", Username: "ana_s"}
+	join := telegramMemberUpdate{Chat: telegramChat{ID: -101, Type: "supergroup"}, Date: time.Now().Unix(),
+		Old: telegramMember{Status: "left"}, New: telegramMember{Status: "member", User: user}}
+	if !m.handleUpdate(ctx, telegramUpdate{ID: 1, ChatMember: &join}) {
+		t.Fatal("entrada não tratada")
+	}
+	// A expiração usa apenas o nome salvo com o desafio.
+	if _, err := db.Exec(ctx, `UPDATE macunaima_welcome_captchas SET expires_at = now() - interval '1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	m.sweepCaptchas(ctx)
+
+	events, err := store.events(ctx, -101, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := map[string]bool{"Entrada de membro": true, "Captcha iniciado": true, captchaExpired: true}
+	for _, event := range events {
+		if event.GroupTitle != "Grupo <Rio>" || !strings.HasPrefix(event.Detail, "Usuário Ana Silva @ana_s (ID 456)") {
+			t.Errorf("evento sem identificação: %+v", event)
+		}
+		delete(missing, event.Kind)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("eventos ausentes: %v", missing)
+	}
+
+	m.deliverAudit(ctx)
+	if !strings.Contains(card, "Grupo: Grupo &lt;Rio&gt; <code>-101</code>") || !strings.Contains(card, "Usuário Ana Silva @ana_s (ID 456)") {
+		t.Fatalf("cartão sem nomes: %s", card)
 	}
 }

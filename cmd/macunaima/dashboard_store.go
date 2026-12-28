@@ -45,6 +45,7 @@ type dashboardGroups struct {
 }
 
 type groupEvent struct {
+	GroupTitle     string
 	AffectedAuthor string
 	RemovedContent string
 	Kind           string

@@ -68,7 +68,11 @@ func auditIcon(kind string) string {
 func auditCard(id, groupID int64, event groupEvent) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "%s <b>%s</b>\n", auditIcon(event.Kind), html.EscapeString(auditTitle(event.Kind)))
-	fmt.Fprintf(&body, "<blockquote>👥 Grupo: <code>%d</code>", groupID)
+	body.WriteString("<blockquote>👥 Grupo: ")
+	if event.GroupTitle != "" {
+		body.WriteString(html.EscapeString(event.GroupTitle) + " ")
+	}
+	fmt.Fprintf(&body, "<code>%d</code>", groupID)
 	if event.MessageID != 0 {
 		fmt.Fprintf(&body, "\n💬 Mensagem: <code>%d</code>", event.MessageID)
 	}

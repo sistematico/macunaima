@@ -13,10 +13,9 @@ import (
 const dashboardLogPageSize = 20
 
 type dashboardEvent struct {
-	ID         int64
-	GroupID    int64
-	GroupKey   string
-	GroupTitle string
+	ID       int64
+	GroupID  int64
+	GroupKey string
 	groupEvent
 }
 

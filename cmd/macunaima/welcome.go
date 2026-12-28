@@ -44,20 +44,44 @@ func readWelcome(form url.Values, previous welcomeSettings) (welcomeSettings, st
 var markdownSpan = regexp.MustCompile("\\*\\*[^*\\n]+\\*\\*|\\b_[^_\\n]+_\\b|~~[^~\\n]+~~|\x60[^\x60\\n]+\x60|\\[[^\\]\\n]+\\]\\(https?://[^\\s()]+\\)")
 
 func markdownHTML(text string) string {
+	return renderMarkdown(text, html.EscapeString, html.EscapeString)
+}
+
+// welcomeHTML preenche os marcadores depois de interpretar o Markdown, para que nomes não virem formatação.
+// Código e links recebem só texto, pois não aceitam a menção. Endereços de links ficam como foram escritos.
+func welcomeHTML(text, groupTitle string, user telegramUser) string {
+	name := strings.TrimSpace(user.FirstName)
+	if name == "" {
+		name = "participante"
+	}
+	mention := `<a href="tg://user?id=` + strconv.FormatInt(user.ID, 10) + `">` + html.EscapeString(name) + "</a>"
+	username, usernameHTML := name, mention
+	if user.Username != "" {
+		username = "@" + user.Username
+		usernameHTML = html.EscapeString(username)
+	}
+	plain := strings.NewReplacer("{nome}", html.EscapeString(name), "{usuario}", html.EscapeString(username), "{grupo}", html.EscapeString(groupTitle))
+	rich := strings.NewReplacer("{nome}", mention, "{usuario}", usernameHTML, "{grupo}", html.EscapeString(groupTitle))
+	return renderMarkdown(text,
+		func(s string) string { return rich.Replace(html.EscapeString(s)) },
+		func(s string) string { return plain.Replace(html.EscapeString(s)) })
+}
+
+func renderMarkdown(text string, rich, plain func(string) string) string {
 	var b strings.Builder
 	last := 0
 	for _, span := range markdownSpan.FindAllStringIndex(text, -1) {
-		b.WriteString(html.EscapeString(text[last:span[0]]))
+		b.WriteString(rich(text[last:span[0]]))
 		token := text[span[0]:span[1]]
 		last = span[1]
-		tag, width := "i", 1
+		tag, width, fill := "i", 1, rich
 		switch token[0] {
 		case '*':
 			tag, width = "b", 2
 		case '~':
 			tag, width = "s", 2
 		case '\x60':
-			tag = "code"
+			tag, fill = "code", plain
 		case '[':
 			label, link, _ := strings.Cut(token[1:len(token)-1], "](")
 			u, err := url.Parse(link)
@@ -65,12 +89,12 @@ func markdownHTML(text string) string {
 				b.WriteString(html.EscapeString(token))
 				continue
 			}
-			b.WriteString(`<a href="` + html.EscapeString(link) + `">` + html.EscapeString(label) + "</a>")
+			b.WriteString(`<a href="` + html.EscapeString(link) + `">` + plain(label) + "</a>")
 			continue
 		}
-		b.WriteString("<" + tag + ">" + html.EscapeString(token[width:len(token)-width]) + "</" + tag + ">")
+		b.WriteString("<" + tag + ">" + fill(token[width:len(token)-width]) + "</" + tag + ">")
 	}
-	b.WriteString(html.EscapeString(text[last:]))
+	b.WriteString(rich(text[last:]))
 	return b.String()
 }
 
@@ -80,10 +104,14 @@ func previewMarkdown(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(text) == "" {
 		text = "Digite uma mensagem para ver a prévia."
 	}
-	_, _ = w.Write([]byte(markdownHTML(text)))
+	body := markdownHTML(text)
+	if r.PostForm.Get("placeholders") == "on" {
+		body = welcomeHTML(text, "Nome do grupo", telegramUser{FirstName: "Maria", Username: "maria"})
+	}
+	_, _ = w.Write([]byte(body))
 }
 
-func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
+func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup, user telegramUser, who string) {
 	w := group.Welcome
 	if !w.Enabled || strings.TrimSpace(w.Text) == "" {
 		return
@@ -91,12 +119,12 @@ func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
 	params := chatParams(group.ID)
 	params.Set("parse_mode", "HTML")
 	params.Set("link_preview_options", `{"is_disabled":true}`)
-	id, err := m.postMessage(ctx, params, markdownHTML(w.Text))
+	id, err := m.postMessage(ctx, params, welcomeHTML(w.Text, group.Title, user))
 	if err != nil {
-		m.record(ctx, group, 0, "Falha ao enviar boas-vindas", err.Error())
+		m.record(ctx, group, 0, "Falha ao enviar boas-vindas", who+": "+err.Error())
 		return
 	}
-	m.record(ctx, group, id, "Boas-vindas enviadas", "")
+	m.record(ctx, group, id, "Boas-vindas enviadas", who)
 	if w.Unit == "" {
 		return
 	}

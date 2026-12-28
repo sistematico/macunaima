@@ -37,16 +37,16 @@ func (m moderator) withBanUser(ctx context.Context, userID int64, run func(*pgxp
 	return run(conn)
 }
 
-func saveLocalBan(ctx context.Context, conn *pgxpool.Conn, groupID, userID, until int64, reason string) error {
+func saveLocalBan(ctx context.Context, conn *pgxpool.Conn, groupID, userID, until int64, reason, userName string) error {
 	_, err := conn.Exec(ctx, `
-		INSERT INTO macunaima_bans (group_id, user_id, until_date, reason) VALUES ($1, $2, $3, $4)
+		INSERT INTO macunaima_bans (group_id, user_id, until_date, reason, user_name) VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (group_id, user_id) DO UPDATE
-		SET until_date = EXCLUDED.until_date, reason = EXCLUDED.reason,
+		SET until_date = EXCLUDED.until_date, reason = EXCLUDED.reason, user_name = EXCLUDED.user_name,
 		    is_global = macunaima_bans.is_global AND
 		        (macunaima_bans.until_date = 0 OR macunaima_bans.until_date > extract(epoch FROM now()))
 		WHERE macunaima_bans.until_date <> 0 AND
 		      (EXCLUDED.until_date = 0 OR EXCLUDED.until_date > macunaima_bans.until_date)`,
-		groupID, userID, until, reason)
+		groupID, userID, until, reason, userName)
 	return err
 }
 
@@ -236,8 +236,8 @@ func (m moderator) syncBan(ctx context.Context, conn *pgxpool.Conn, groupID, use
 	if audit != "" && author == nil {
 		if _, err := conn.Exec(ctx, `
 			INSERT INTO macunaima_group_events (group_id, kind, detail, channel_id)
-			SELECT id, $2, 'Usuário ' || $3::bigint::text, log_channel_id
-			FROM macunaima_groups WHERE id = $1`, groupID, audit, userID); err != nil {
+			SELECT id, $2, $3, log_channel_id
+			FROM macunaima_groups WHERE id = $1`, groupID, audit, "Usuário "+auditMember(m.auditName(member.User), userID)); err != nil {
 			log.Printf("grupo=%d usuário=%d falha ao auditar sincronização de banimento", groupID, userID)
 		}
 	}
@@ -299,7 +299,15 @@ func (m moderator) syncBans(ctx context.Context) {
 		})
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			m.recordGroup(ctx, groupID, 0, "Falha ao sincronizar banimento", fmt.Sprintf("Usuário %d", userID))
+			// Sem um nome salvo, o registro mostra apenas o ID.
+			var name string
+			lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = m.store.db.QueryRow(lookup, `
+				SELECT user_name FROM macunaima_bans
+				WHERE user_id = $1 AND (group_id = $2 OR is_global) AND user_name <> ''
+				ORDER BY group_id = $2 DESC LIMIT 1`, userID, groupID).Scan(&name)
+			cancel()
+			m.recordGroup(ctx, groupID, 0, "Falha ao sincronizar banimento", "Usuário "+auditMember(name, userID))
 		}
 		pause(ctx, time.Second)
 	}

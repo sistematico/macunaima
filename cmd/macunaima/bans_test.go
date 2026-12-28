@@ -114,7 +114,7 @@ func TestDashboardBanScopeAndRevocation(t *testing.T) {
 	localBan := func(groupID, until int64) {
 		t.Helper()
 		if err := m.withBanUser(ctx, 456, func(conn *pgxpool.Conn) error {
-			return saveLocalBan(ctx, conn, groupID, 456, until, "spam")
+			return saveLocalBan(ctx, conn, groupID, 456, until, "spam", "Ana @ana")
 		}); err != nil {
 			t.Fatal(err)
 		}

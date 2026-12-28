@@ -196,8 +196,13 @@
           <div class="welcome-editor">
             <label for="welcome-text">Mensagem</label>
             {{template "markdown-tools" $}}
-            <textarea id="welcome-text" name="welcome_text" rows="5" maxlength="4096" aria-describedby="welcome-help" placeholder="Olá! 👋 Que bom ter você aqui. Leia as **regras** antes de participar.">{{.Text}}</textarea>
-            <small id="welcome-help">Selecione um trecho e use a barra para formatar. Use um estilo por trecho.</small>
+            <textarea id="welcome-text" name="welcome_text" rows="5" maxlength="4096" aria-describedby="welcome-help" placeholder="Olá, {nome}! 👋 Que bom ter você aqui. Leia as **regras** antes de participar.">{{.Text}}</textarea>
+            <div class="welcome-placeholders" role="group" aria-label="Inserir dados do novo membro">
+              <button type="button" data-insert="{nome}" title="Nome com menção ao novo membro">{nome}</button>
+              <button type="button" data-insert="{usuario}" title="@usuário ou, se não houver, o nome">{usuario}</button>
+              <button type="button" data-insert="{grupo}" title="Nome do grupo">{grupo}</button>
+            </div>
+            <small id="welcome-help">Selecione um trecho e use a barra para formatar. Use um estilo por trecho. Os marcadores são trocados no envio: <code>{nome}</code> menciona o novo membro, <code>{usuario}</code> mostra o @usuário (ou o nome, se não houver) e <code>{grupo}</code> mostra o nome do grupo.</small>
             <div class="markdown-preview" aria-live="polite" hidden></div>
           </div>
           <div class="welcome-expiry">

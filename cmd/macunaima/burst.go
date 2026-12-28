@@ -80,14 +80,14 @@ func isFragment(input string, hasLink bool) bool {
 // analyzeBurst avalia a sequência inteira. Sem orçamento, a análise continua pendente.
 func (m moderator) analyzeBurst(ctx context.Context, group dashboardGroup, burst *spamBurst) bool {
 	input, hasLink := burst.input()
-	last := burst.messages[len(burst.messages)-1].message.ID
+	last := burst.messages[len(burst.messages)-1].message
 	m.auditGeminiRetry = func(err error, delay time.Duration) {
-		m.record(ctx, group, last, "Nova tentativa de análise de spam", fmt.Sprintf("%s · espera de %s.", err, delay))
+		m.recordMessage(ctx, group, &last, "Nova tentativa de análise de spam", fmt.Sprintf("%s · espera de %s.", err, delay))
 	}
 	spam, err := m.detectSpam(ctx, group.ID, input, group.InspectLinks, hasLink)
 	if errors.Is(err, errGeminiBudgetExhausted) {
 		if !burst.waitingQuota {
-			m.record(ctx, group, last, "Análise de spam aguardando cota", "Nova tentativa em "+burstRetry.String()+".")
+			m.recordMessage(ctx, group, &last, "Análise de spam aguardando cota", "Nova tentativa em "+burstRetry.String()+".")
 			burst.waitingQuota = true
 		}
 		burst.dueAt = time.Now().Add(burstRetry)
@@ -101,13 +101,13 @@ func (m moderator) analyzeBurst(ctx context.Context, group dashboardGroup, burst
 	}
 	switch {
 	case errors.Is(err, errGeminiDisabled):
-		m.record(ctx, group, last, "Análise de spam cancelada", "Configuração do grupo alterada.")
+		m.recordMessage(ctx, group, &last, "Análise de spam cancelada", "Configuração do grupo alterada.")
 	case err != nil:
-		m.record(ctx, group, last, "Falha na análise de spam", err.Error())
+		m.recordMessage(ctx, group, &last, "Falha na análise de spam", err.Error())
 	case spam:
-		m.record(ctx, group, last, "Spam detectado", detail)
+		m.recordMessage(ctx, group, &last, "Spam detectado", detail)
 	default:
-		m.record(ctx, group, last, "Análise de spam concluída", strings.TrimSpace("Nenhum spam detectado. "+detail))
+		m.recordMessage(ctx, group, &last, "Análise de spam concluída", strings.TrimSpace("Nenhum spam detectado. "+detail))
 	}
 	return err == nil && spam
 }
@@ -139,14 +139,14 @@ func (m moderator) flushBursts(ctx context.Context, now time.Time) bool {
 		if ctx.Err() != nil {
 			return pending
 		}
-		var last int64
+		var last telegramMessage
 		if len(burst.messages) > 0 {
-			last = burst.messages[len(burst.messages)-1].message.ID
+			last = burst.messages[len(burst.messages)-1].message
 		}
 		burst.prune(now)
 		if len(burst.messages) == 0 {
-			if !burst.dueAt.IsZero() && last != 0 {
-				m.recordGroup(ctx, key.groupID, last, "Análise de spam expirada", "Fim da janela de dois minutos.")
+			if !burst.dueAt.IsZero() && last.ID != 0 {
+				m.recordGroupAuthor(ctx, key.groupID, last.ID, "Análise de spam expirada", "Fim da janela de dois minutos.", m.auditAuthor(&last))
 			}
 			delete(m.bursts, key)
 			continue
@@ -169,7 +169,7 @@ func (m moderator) flushBurst(ctx context.Context, key burstKey, burst *spamBurs
 	}
 	// As preferências podem ter mudado durante a espera.
 	if !group.SpamEnabled || group.LogChannelID == 0 {
-		m.record(ctx, group, burst.messages[len(burst.messages)-1].message.ID, "Análise de spam cancelada", "Configuração do grupo alterada.")
+		m.recordMessage(ctx, group, &burst.messages[len(burst.messages)-1].message, "Análise de spam cancelada", "Configuração do grupo alterada.")
 		delete(m.bursts, key)
 		return
 	}

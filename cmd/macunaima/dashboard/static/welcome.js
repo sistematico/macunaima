@@ -7,6 +7,18 @@ document.addEventListener("input", event => {
   if (event.target.matches(".welcome-tools + textarea")) closePreview(event.target.parentElement);
 });
 
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-insert]");
+  if (!button) return;
+  const field = button.closest(".welcome-editor").querySelector("textarea");
+  const {selectionStart: start, selectionEnd: end} = field;
+  const text = button.dataset.insert;
+  if (field.readOnly || field.value.length - end + start + text.length > field.maxLength) return;
+  field.setRangeText(text, start, end, "end");
+  field.focus();
+  field.dispatchEvent(new Event("input", {bubbles: true}));
+});
+
 document.addEventListener("click", async event => {
   const button = event.target.closest(".welcome-tools button");
   if (!button || button.hasAttribute("data-emoji")) return;
@@ -38,6 +50,7 @@ document.addEventListener("click", async event => {
   button.setAttribute("aria-expanded", "true");
   preview.textContent = "Carregando…";
   const body = new URLSearchParams({csrf: field.form.elements.csrf.value, welcome_text: field.value});
+  if (field.name === "welcome_text") body.set("placeholders", "on");
   button.disabled = true;
   try {
     const response = await fetch(button.dataset.preview, {method: "POST", body});

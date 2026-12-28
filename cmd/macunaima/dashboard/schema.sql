@@ -115,6 +115,9 @@ ALTER TABLE macunaima_groups
     ADD COLUMN IF NOT EXISTS spam_duration_unit text NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS nudity_duration_unit text NOT NULL DEFAULT '';
 
+-- Nome do membro para a auditoria. Fica vazio em registros antigos.
+ALTER TABLE macunaima_welcome_captchas ADD COLUMN IF NOT EXISTS user_name text NOT NULL DEFAULT '';
+
 CREATE TABLE IF NOT EXISTS macunaima_ban_groups (
     group_id bigint PRIMARY KEY,
     eligible boolean NOT NULL
@@ -128,6 +131,8 @@ CREATE TABLE IF NOT EXISTS macunaima_bans (
     is_global boolean NOT NULL DEFAULT false,
     PRIMARY KEY (group_id, user_id)
 );
+
+ALTER TABLE macunaima_bans ADD COLUMN IF NOT EXISTS user_name text NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS macunaima_bans_user ON macunaima_bans (user_id);
 

@@ -239,20 +239,21 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 		if err != nil {
 			return false
 		}
-		m.record(ctx, group, 0, "Entrada de membro", "Usuário "+strconv.FormatInt(change.New.User.ID, 10))
+		who := "Usuário " + m.auditUser(change.New.User)
+		m.record(ctx, group, 0, "Entrada de membro", who)
 		if change.Chat.Type == "supergroup" && group.CaptchaEnabled && group.LogChannelID != 0 {
 			if !m.startCaptcha(ctx, update.ID, *change, group) {
 				return false
 			}
 		} else {
-			m.sendWelcome(ctx, group)
+			m.sendWelcome(ctx, group, change.New.User, who)
 		}
 		if group.canAnalyzeAvatar() && m.geminiKey != "" {
 			select {
-			case m.avatars <- avatarJob{group.ID, change.New.User.ID}:
-				m.record(ctx, group, 0, "Análise de avatar enfileirada", "Usuário "+strconv.FormatInt(change.New.User.ID, 10))
+			case m.avatars <- avatarJob{group.ID, change.New.User.ID, m.auditName(change.New.User)}:
+				m.record(ctx, group, 0, "Análise de avatar enfileirada", who)
 			default:
-				m.record(ctx, group, 0, "Análise de avatar ignorada", "Fila cheia.")
+				m.record(ctx, group, 0, "Análise de avatar ignorada", who+" · Fila cheia.")
 			}
 		}
 		return true
@@ -309,9 +310,9 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	}
 	if username := groupUsername(message.Chat.Username); username != group.Username {
 		if _, err := m.store.db.Exec(ctx, "UPDATE macunaima_groups SET username = $1 WHERE id = $2 AND username = $3", username, group.ID, group.Username); err != nil {
-			m.record(ctx, group, message.ID, "Falha ao atualizar nome público", "")
+			m.recordMessage(ctx, group, message, "Falha ao atualizar nome público", "")
 		} else {
-			m.record(ctx, group, message.ID, "Nome público do grupo atualizado", "Cadastro sincronizado com o Telegram.")
+			m.recordMessage(ctx, group, message, "Nome público do grupo atualizado", "Cadastro sincronizado com o Telegram.")
 		}
 	}
 	if message.EditDate == 0 && m.handleCommand(ctx, group, message, started) {
@@ -343,7 +344,7 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 			// Textos curtos esperam a continuação, para gastar uma só requisição com a sequência.
 			if burst.dueAt.IsZero() {
 				burst.dueAt = now.Add(burstDelay)
-				m.record(ctx, group, message.ID, "Aguardando continuação da mensagem", "Análise de spam em "+burstDelay.String()+".")
+				m.recordMessage(ctx, group, message, "Aguardando continuação da mensagem", "Análise de spam em "+burstDelay.String()+".")
 			}
 		} else if m.analyzeBurst(ctx, group, burst) {
 			m.removeBurst(ctx, group, burst, burstKey{message.Chat.ID, message.From.ID}, message.ID)
@@ -363,7 +364,7 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 		if canPunish {
 			switch {
 			case err != nil:
-				m.record(ctx, group, message.ID, "Falha na análise de nudez", err.Error())
+				m.recordMessage(ctx, group, message, "Falha na análise de nudez", err.Error())
 			case nude:
 				if group.NudityPunishment.Action >= deleteMessage {
 					removals = append(removals, "nudez")
@@ -371,9 +372,9 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 						strongest, punishmentReason = group.NudityPunishment, "nudez"
 					}
 				}
-				m.record(ctx, group, message.ID, "Nudez detectada", mediaType)
+				m.recordMessage(ctx, group, message, "Nudez detectada", mediaType)
 			default:
-				m.record(ctx, group, message.ID, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
+				m.recordMessage(ctx, group, message, "Análise de nudez concluída", "Nenhuma nudez detectada em "+mediaType+".")
 			}
 		}
 	}
@@ -404,16 +405,16 @@ func (m moderator) enforce(ctx context.Context, group dashboardGroup, message *t
 func (m moderator) moderationAuthor(ctx context.Context, group dashboardGroup, message *telegramMessage) (telegramMember, bool) {
 	// O Telegram pode ocultar a identidade de administradores que publicam como um chat.
 	if message.SenderChat != nil || message.From == nil || message.From.ID <= 0 {
-		m.record(ctx, group, message.ID, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
+		m.recordMessage(ctx, group, message, "Mensagem isenta", "O Telegram não informou a identidade do autor.")
 		return telegramMember{}, false
 	}
 	member, err := m.chatMember(ctx, group.ID, message.From.ID)
 	if err != nil {
-		m.record(ctx, group, message.ID, "Falha ao verificar o autor", "Mensagem preservada.")
+		m.recordMessage(ctx, group, message, "Falha ao verificar o autor", "Mensagem preservada.")
 		return telegramMember{}, false
 	}
 	if member.isAdmin() {
-		m.record(ctx, group, message.ID, "Mensagem isenta", "Autor é administrador do grupo.")
+		m.recordMessage(ctx, group, message, "Mensagem isenta", "Autor é administrador do grupo.")
 		return member, false
 	}
 	return member, true
@@ -485,40 +486,64 @@ func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID
 // Tarefas assíncronas e respostas privadas usam o canal atual do grupo de origem.
 // A própria entrega de auditoria não gera um novo evento.
 func (m moderator) recordGroup(parent context.Context, groupID, messageID int64, kind, detail string) {
+	m.recordGroupAuthor(parent, groupID, messageID, kind, detail, "")
+}
+
+func (m moderator) recordGroupAuthor(parent context.Context, groupID, messageID int64, kind, detail, author string) {
 	if groupID >= 0 || m.store.db == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
 	defer cancel()
 	group := dashboardGroup{ID: groupID}
-	err := m.store.db.QueryRow(ctx, "SELECT log_channel_id FROM macunaima_groups WHERE id=$1", groupID).Scan(&group.LogChannelID)
+	err := m.store.db.QueryRow(ctx, "SELECT title, log_channel_id FROM macunaima_groups WHERE id=$1", groupID).Scan(&group.Title, &group.LogChannelID)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			log.Printf("grupo=%d falha ao consultar canal de auditoria para %s", groupID, kind)
 		}
 		return
 	}
-	m.record(parent, group, messageID, kind, detail)
+	m.recordEvent(parent, group, messageID, kind, detail, author, "")
 }
 
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {
 	return m.recordEvent(parent, group, messageID, kind, detail, "", "")
 }
 
+// recordMessage identifica o autor sem copiar o conteúdo da mensagem para a auditoria.
+func (m moderator) recordMessage(parent context.Context, group dashboardGroup, message *telegramMessage, kind, detail string) bool {
+	return m.recordEvent(parent, group, message.ID, kind, detail, m.auditAuthor(message), "")
+}
+
 func (m moderator) auditAuthor(message *telegramMessage) string {
-	var name, username string
-	var id int64
+	user := message.From
 	if chat := message.SenderChat; chat != nil {
-		name, username, id = chat.Title, chat.Username, chat.ID
-	} else if user := message.From; user != nil {
-		name, username, id = strings.TrimSpace(user.FirstName+" "+user.LastName), user.Username, user.ID
-	} else {
+		user = &telegramUser{ID: chat.ID, FirstName: chat.Title, Username: chat.Username}
+	}
+	if user == nil {
 		return "Desconhecido"
 	}
-	if username != "" {
-		name += " @" + username
+	return strings.TrimSpace(m.auditName(*user) + " (ID " + strconv.FormatInt(user.ID, 10) + ")")
+}
+
+// auditName devolve nome e @usuário, ou vazio se o Telegram não os informou.
+func (m moderator) auditName(user telegramUser) string {
+	name := strings.TrimSpace(user.FirstName + " " + user.LastName)
+	if user.Username != "" {
+		name += " @" + user.Username
 	}
-	return strings.ReplaceAll(m.redactCredentials(strings.TrimSpace(name+" (ID "+strconv.FormatInt(id, 10)+")")), "\x00", "�")
+	return strings.ReplaceAll(m.redactCredentials(strings.TrimSpace(name)), "\x00", "�")
+}
+
+func (m moderator) auditUser(user telegramUser) string {
+	return auditMember(m.auditName(user), user.ID)
+}
+
+func auditMember(name string, id int64) string {
+	if name == "" {
+		return strconv.FormatInt(id, 10)
+	}
+	return name + " (ID " + strconv.FormatInt(id, 10) + ")"
 }
 
 func (m moderator) recordAction(ctx context.Context, group dashboardGroup, message *telegramMessage, kind, detail string) bool {
@@ -542,7 +567,7 @@ func (m moderator) recordEvent(parent context.Context, group dashboardGroup, mes
 	}
 	fallback, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer stop()
-	event := groupEvent{AffectedAuthor: author, RemovedContent: removedContent, Kind: kind, Detail: detail, MessageID: messageID, ChannelID: group.LogChannelID, CreatedAt: time.Now()}
+	event := groupEvent{GroupTitle: group.Title, AffectedAuthor: author, RemovedContent: removedContent, Kind: kind, Detail: detail, MessageID: messageID, ChannelID: group.LogChannelID, CreatedAt: time.Now()}
 	if err := m.sendAudit(fallback, 0, group.ID, event); err != nil {
 		log.Printf("grupo=%d mensagem=%d falha ao publicar a auditoria: %v", group.ID, messageID, err)
 		return false
@@ -556,10 +581,11 @@ func (m moderator) deliverAudit(ctx context.Context) {
 		var id, groupID int64
 		query, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := m.store.db.QueryRow(query, `
-			SELECT id, group_id, channel_id, COALESCE(message_id, 0), kind, detail, created_at, delivery_error, affected_author, removed_content
-			FROM macunaima_group_events
-			WHERE channel_id IS NOT NULL AND delivered_at IS NULL AND next_attempt_at <= now()
-			ORDER BY next_attempt_at, id LIMIT 1`).Scan(&id, &groupID, &event.ChannelID,
+			SELECT e.id, e.group_id, g.title, e.channel_id, COALESCE(e.message_id, 0), e.kind, e.detail, e.created_at,
+			       e.delivery_error, e.affected_author, e.removed_content
+			FROM macunaima_group_events e JOIN macunaima_groups g ON g.id = e.group_id
+			WHERE e.channel_id IS NOT NULL AND e.delivered_at IS NULL AND e.next_attempt_at <= now()
+			ORDER BY e.next_attempt_at, e.id LIMIT 1`).Scan(&id, &groupID, &event.GroupTitle, &event.ChannelID,
 			&event.MessageID, &event.Kind, &event.Detail, &event.CreatedAt, &event.DeliveryError, &event.AffectedAuthor, &event.RemovedContent)
 		cancel()
 		if err != nil {

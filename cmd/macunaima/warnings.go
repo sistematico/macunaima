@@ -44,7 +44,7 @@ func (m moderator) warnMember(ctx context.Context, group dashboardGroup, message
 		m.recordAction(ctx, group, message, "Falha ao registrar aviso", "Punição não aplicada.")
 		return 0, false
 	}
-	detail := fmt.Sprintf("Usuário %d · %s · aviso %d de %d", message.From.ID, reason, warnings, limit)
+	detail := fmt.Sprintf("Usuário %s · %s · aviso %d de %d", m.auditUser(*message.From), reason, warnings, limit)
 	if warnings >= limit {
 		if limit > 1 {
 			m.recordAction(ctx, group, message, "Limite de avisos atingido", detail)
@@ -83,7 +83,7 @@ func (m moderator) clearWarnings(ctx context.Context, group dashboardGroup, mess
 		group.ID, message.From.ID, lastID); err != nil {
 		m.recordAction(ctx, group, message, "Falha ao zerar avisos", "Os avisos do autor continuam registrados.")
 	} else {
-		m.record(ctx, group, message.ID, "Avisos zerados", fmt.Sprintf("Usuário %d", message.From.ID))
+		m.record(ctx, group, message.ID, "Avisos zerados", "Usuário "+m.auditUser(*message.From))
 	}
 }
 
@@ -177,8 +177,8 @@ func (m moderator) answerWarning(ctx context.Context, query telegramCallback) {
 	if adminName == "" {
 		adminName = "administrador"
 	}
-	m.record(ctx, group, removed.NoticeID, "Aviso removido", fmt.Sprintf("Usuário %d · %s · por %s (%d) · restam %d de %d",
-		removed.UserID, removed.Reason, adminName, query.From.ID, removed.Remaining, max(1, group.WarningLimit)))
+	m.record(ctx, group, removed.NoticeID, "Aviso removido", fmt.Sprintf("Usuário %s · %s · por %s · restam %d de %d",
+		auditMember(removed.UserName, removed.UserID), removed.Reason, m.auditUser(query.From), removed.Remaining, max(1, group.WarningLimit)))
 	if removed.NoticeID == 0 {
 		removed.NoticeID = query.Message.ID
 	}

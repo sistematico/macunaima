@@ -344,6 +344,9 @@ td code { display: block; margin-top: 3px; color: var(--muted); }
 .welcome-tools [data-preview] { margin-left: auto; font-weight: 650; }
 .welcome-tools button:hover, .welcome-tools [aria-expanded="true"] { color: white; background: var(--forest); }
 .welcome-tools + textarea { display: block; height: auto; resize: vertical; border-top: 0; border-radius: 0 0 10px 10px; background: white; padding: 14px; }
+.welcome-placeholders { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.welcome-placeholders button { border: 1px solid #ccd6c7; border-radius: 6px; min-height: 34px; padding: 4px 9px; cursor: pointer; background: var(--paper); color: var(--forest); }
+.welcome-placeholders button:hover { color: white; background: var(--forest); }
 .markdown-preview { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; background: #e8f5e3; border-radius: 12px 12px 12px 2px; margin-top: 12px; }
 .markdown-preview a { color: #126397; }
 .welcome-expiry { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 4px; }

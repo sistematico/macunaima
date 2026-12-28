@@ -27,7 +27,7 @@ func TestWelcomeCaptcha(t *testing.T) {
 
 	const userID, promptID = 456, 77
 	const groupID, disabledGroupID = -101, -202
-	if _, err := db.Exec(ctx, `UPDATE macunaima_groups SET welcome='{"Enabled":true,"Text":"Olá"}' WHERE id=-101`); err != nil {
+	if _, err := db.Exec(ctx, `UPDATE macunaima_groups SET welcome='{"Enabled":true,"Text":"Olá, {nome}"}' WHERE id=-101`); err != nil {
 		t.Fatal(err)
 	}
 	welcomes := 0
@@ -53,7 +53,7 @@ func TestWelcomeCaptcha(t *testing.T) {
 		result := "true"
 		switch method {
 		case "getChatMember":
-			result = fmt.Sprintf(`{"status":%q,"is_member":true,"until_date":%d}`, status, until)
+			result = fmt.Sprintf(`{"user":{"id":456,"first_name":"Ana & Leo"},"status":%q,"is_member":true,"until_date":%d}`, status, until)
 		case "restrictChatMember":
 			var permissions map[string]bool
 			if err := json.Unmarshal([]byte(r.Form.Get("permissions")), &permissions); err != nil ||
@@ -75,7 +75,7 @@ func TestWelcomeCaptcha(t *testing.T) {
 				status, until = "restricted", date
 			}
 		case "sendMessage":
-			if r.Form.Get("text") == "Olá" {
+			if r.Form.Get("text") == `Olá, <a href="tg://user?id=456">Ana &amp; Leo</a>` {
 				if status != "member" {
 					t.Fatal("boas-vindas antes da aprovação")
 				}

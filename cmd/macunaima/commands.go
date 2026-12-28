@@ -37,7 +37,7 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 	}
 
 	denied := func() bool {
-		m.recordGroup(ctx, group.ID, message.ID, "Comando não autorizado", command+" · Não foi possível confirmar a permissão necessária.")
+		m.recordGroupAuthor(ctx, group.ID, message.ID, "Comando não autorizado", command+" · Não foi possível confirmar a permissão necessária.", m.auditAuthor(message))
 		return false
 	}
 	var admin bool
@@ -131,7 +131,7 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		return
 	}
 
-	detail := fmt.Sprintf("/ban · usuário %d · comando %d", target.From.ID, message.ID)
+	detail := fmt.Sprintf("/ban · usuário %s · comando %d", m.auditUser(*target.From), message.ID)
 	if reason != "" {
 		reason = m.redactCredentials(reason)
 		runes := []rune(reason)
@@ -197,7 +197,7 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 			m.reply(ctx, message, "Administradores são isentos de moderação.")
 			return
 		}
-		author = fmt.Sprintf("chat %d", target.SenderChat.ID)
+		author = "chat " + m.auditAuthor(target)
 	case target.From == nil || target.From.ID <= 0:
 		m.reply(ctx, message, "Escolha uma mensagem publicada por um membro identificado do grupo.")
 		return
@@ -213,7 +213,7 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 			m.reply(ctx, message, "Administradores são isentos de moderação.")
 			return
 		}
-		author = fmt.Sprintf("usuário %d", target.From.ID)
+		author = "usuário " + m.auditUser(*target.From)
 	}
 
 	if err := m.deleteTelegramMessage(ctx, group.ID, target.ID); err != nil {
@@ -277,7 +277,7 @@ func (m moderator) captchaCommand(ctx context.Context, group dashboardGroup, mes
 	}
 	author := "administrador anônimo"
 	if message.SenderChat == nil && message.From != nil {
-		author = fmt.Sprintf("administrador %d", message.From.ID)
+		author = "administrador " + m.auditUser(*message.From)
 	}
 	detail := fmt.Sprintf("Prazo do captcha: %s (/captcha, %s).", captchaMinutes(minutes), author)
 	if err := m.store.setCaptchaTimeout(ctx, group.ID, minutes, detail); err != nil {
@@ -313,7 +313,7 @@ func (m moderator) reportCommand(ctx context.Context, group dashboardGroup, mess
 		return
 	}
 	detail := fmt.Sprintf("Entregue a %d de %d administradores no privado.", delivered, total)
-	m.record(ctx, group, target.ID, "Denúncia de membro", detail)
+	m.recordMessage(ctx, group, target, "Denúncia de membro", "Denunciante: "+m.auditAuthor(message)+" · "+detail)
 	if total == 0 {
 		m.reply(ctx, message, "Nenhum administrador disponível para receber a denúncia.")
 		return

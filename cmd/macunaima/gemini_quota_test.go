@@ -147,7 +147,7 @@ func TestGeminiGroupFilters(t *testing.T) {
 		calls++
 		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 	})}
-	m.checkAvatar(ctx, avatarJob{-1, 42})
+	m.checkAvatar(ctx, avatarJob{groupID: -1, userID: 42})
 	result := m.todayRole(ctx, telegramMessage{Chat: telegramChat{ID: -1}}, nil, time.Now())
 	if !result.retryAt.IsZero() || !strings.Contains(result.text, "desativadas") {
 		t.Fatal(result)

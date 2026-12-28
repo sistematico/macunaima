@@ -16,7 +16,7 @@ const noRole = "Não encontrei atrações confirmadas para hoje nem para amanhã
 const unavailableRole = "Não consegui consultar a agenda de hoje. Tente novamente mais tarde."
 
 func (m moderator) roleCommand(ctx context.Context, msg *telegramMessage) {
-	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Comando /role recebido", "Consulta da agenda regional.")
+	m.recordGroupAuthor(ctx, msg.Chat.ID, msg.ID, "Comando /role recebido", "Consulta da agenda regional.", m.auditAuthor(msg))
 	select {
 	case m.roles <- telegramMessage{ID: msg.ID, Chat: msg.Chat}:
 		return

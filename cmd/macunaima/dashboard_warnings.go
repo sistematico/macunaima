@@ -64,8 +64,8 @@ func (d dashboard) removeWarning(w http.ResponseWriter, r *http.Request) {
 	}
 	m := moderator{store: d.store, client: d.client, token: d.token, telegram: d.telegram}
 	if group, err := d.store.settings(ctx, removed.GroupID); err == nil {
-		m.record(ctx, group, removed.NoticeID, "Aviso removido", fmt.Sprintf("Usuário %d · %s · pelo painel · restam %d de %d",
-			removed.UserID, removed.Reason, removed.Remaining, max(1, group.WarningLimit)))
+		m.record(ctx, group, removed.NoticeID, "Aviso removido", fmt.Sprintf("Usuário %s · %s · pelo painel · restam %d de %d",
+			auditMember(removed.UserName, removed.UserID), removed.Reason, removed.Remaining, max(1, group.WarningLimit)))
 		m.finishWarningNotice(ctx, group, removed, "pelo painel")
 	}
 	http.Redirect(w, r, d.basePath+"/warnings?changed=1", http.StatusSeeOther)

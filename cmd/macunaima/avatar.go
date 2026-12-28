@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -14,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type avatarJob struct{ groupID, userID int64 }
+type avatarJob struct {
+	groupID, userID int64
+	userName        string
+}
 
 func (g groupSettings) canAnalyzeAvatar() bool {
 	return g.AvatarLimit > 0 && (g.SpamEnabled || g.NudityEnabled)
@@ -52,7 +54,7 @@ func (m moderator) processAvatars(ctx context.Context) {
 var errNoAvatar = errors.New("sem foto de perfil disponível")
 
 func (m moderator) checkAvatar(parent context.Context, job avatarJob) {
-	detail := fmt.Sprintf("Usuário %d", job.userID)
+	detail := "Usuário " + auditMember(job.userName, job.userID)
 	// Aguarde o intervalo normal entre chamadas sem bloquear o polling.
 	var delay float64
 	err := m.store.db.QueryRow(parent, `

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -105,6 +106,11 @@ func (d dashboard) changeBan(w http.ResponseWriter, r *http.Request) {
 	ok := false
 	m := moderator{store: d.store}
 	err := m.withBanUser(ctx, userID, func(conn *pgxpool.Conn) error {
+		var name string
+		err := conn.QueryRow(ctx, "SELECT user_name FROM macunaima_bans WHERE group_id = $1 AND user_id = $2", groupID, userID).Scan(&name)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		return conn.QueryRow(ctx, `
 			WITH revoked AS (
 				DELETE FROM macunaima_bans
@@ -124,10 +130,10 @@ func (d dashboard) changeBan(w http.ResponseWriter, r *http.Request) {
 				SELECT group_id FROM revoked UNION ALL SELECT group_id FROM updated
 			), audited AS (
 				INSERT INTO macunaima_group_events (group_id, kind, detail, channel_id)
-				SELECT g.id, $5, 'Usuário ' || $2::text || $6::text, g.log_channel_id
+				SELECT g.id, $5, $6, g.log_channel_id
 				FROM changed c JOIN macunaima_groups g ON g.id = c.group_id
 			)
-			SELECT EXISTS (SELECT 1 FROM changed)`, groupID, userID, action, until, title, detail).Scan(&ok)
+			SELECT EXISTS (SELECT 1 FROM changed)`, groupID, userID, action, until, title, "Usuário "+auditMember(name, userID)+detail).Scan(&ok)
 	})
 	if err != nil {
 		d.showBans(w, r, http.StatusServiceUnavailable, "Não foi possível alterar o banimento. Tente novamente.")

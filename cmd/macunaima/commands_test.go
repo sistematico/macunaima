@@ -269,7 +269,7 @@ func TestDeleteCommand(t *testing.T) {
 			return event.Kind == "Mensagem apagada por administrador" && event.MessageID == id && strings.Contains(event.Detail, detail)
 		})
 	}
-	if !deleted(50, "/del · usuário 456 · comando 51") || !deleted(52, "aviso: Leia as regras do grupo") ||
+	if !deleted(50, "/del · usuário Ana <b> (ID 456) · comando 51") || !deleted(52, "aviso: Leia as regras do grupo") ||
 		!slices.ContainsFunc(events, func(event dashboardEvent) bool {
 			return event.Kind == "Falha ao apagar mensagem com /del" && event.MessageID == 54
 		}) {

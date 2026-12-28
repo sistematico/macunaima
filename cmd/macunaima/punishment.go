@@ -82,7 +82,7 @@ func (m moderator) punishMember(ctx context.Context, group dashboardGroup, messa
 	if p.Action != muteMember {
 		userID := message.From.ID
 		err := m.withBanUser(ctx, userID, func(conn *pgxpool.Conn) error {
-			if err := saveLocalBan(ctx, conn, group.ID, userID, until, violation); err != nil {
+			if err := saveLocalBan(ctx, conn, group.ID, userID, until, violation, m.auditName(*message.From)); err != nil {
 				return err
 			}
 			return m.syncBan(ctx, conn, group.ID, userID, &member)

@@ -27,6 +27,24 @@ func TestWelcomeMarkdown(t *testing.T) {
 	}
 }
 
+func TestWelcomePlaceholders(t *testing.T) {
+	ana := telegramUser{ID: 7, FirstName: "Ana <b> **x** {grupo}", Username: "ana_s"}
+	mention := `<a href="tg://user?id=7">Ana &lt;b&gt; **x** {grupo}</a>`
+	for _, tc := range []struct {
+		text, want string
+		user       telegramUser
+	}{
+		{"Olá, **{nome}**! {usuario} em {grupo} {outro}", "Olá, <b>" + mention + "</b>! @ana_s em A &amp; B {outro}", ana},
+		{"{usuario}", `<a href="tg://user?id=8">Bia</a>`, telegramUser{ID: 8, FirstName: "Bia"}},
+		{"`{nome}` [{nome}](https://example.org/?q={nome})", `<code>Bia</code> <a href="https://example.org/?q={nome}">Bia</a>`, telegramUser{ID: 8, FirstName: "Bia"}},
+		{"{nome}", `<a href="tg://user?id=9">participante</a>`, telegramUser{ID: 9}},
+	} {
+		if got := welcomeHTML(tc.text, "A & B", tc.user); got != tc.want {
+			t.Errorf("%s: %s", tc.text, got)
+		}
+	}
+}
+
 func TestWelcomeDelivery(t *testing.T) {
 	db := openDashboardTestDB(t)
 	ctx := t.Context()
@@ -38,7 +56,7 @@ func TestWelcomeDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.Welcome = welcomeSettings{Enabled: true, Text: "**Olá**", Amount: 1, Unit: "hours"}
+	g.Welcome = welcomeSettings{Enabled: true, Text: "**Olá** {nome}", Amount: 1, Unit: "hours"}
 	if err := store.save(ctx, -1, g.groupSettings); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +68,7 @@ func TestWelcomeDelivery(t *testing.T) {
 		result := "true"
 		switch path.Base(r.URL.Path) {
 		case "sendMessage":
-			if r.FormValue("text") != "<b>Olá</b>" || r.FormValue("parse_mode") != "HTML" {
+			if r.FormValue("text") != `<b>Olá</b> <a href="tg://user?id=7">Ana</a>` || r.FormValue("parse_mode") != "HTML" {
 				t.Fatal("texto inesperado")
 			}
 			sent++
@@ -66,7 +84,7 @@ func TestWelcomeDelivery(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":` + result + `}`))}, nil
 	})}}
 	for _, id := range []int64{-1, -2} {
-		join := telegramMemberUpdate{Chat: telegramChat{ID: id, Type: "supergroup"}, Date: time.Now().Unix(), Old: telegramMember{Status: "left"}, New: telegramMember{Status: "member", User: telegramUser{ID: 7}}}
+		join := telegramMemberUpdate{Chat: telegramChat{ID: id, Type: "supergroup"}, Date: time.Now().Unix(), Old: telegramMember{Status: "left"}, New: telegramMember{Status: "member", User: telegramUser{ID: 7, FirstName: "Ana"}}}
 		if !m.handleUpdate(ctx, telegramUpdate{ID: 42, ChatMember: &join}) {
 			t.Fatal("entrada")
 		}
