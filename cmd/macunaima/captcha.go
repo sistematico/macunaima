@@ -80,7 +80,7 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 		return true
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		log.Printf("grupo=%d falha ao consultar captcha", group.ID)
+		m.recordGroup(ctx, group.ID, 0, "Falha ao consultar captcha", "")
 		return false
 	}
 	member, err := m.chatMember(ctx, group.ID, user.ID)
@@ -106,7 +106,7 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 		RestrictedUntil: now.Add(2 * timeout).Unix(),
 	}
 	if err := m.store.saveCaptcha(ctx, challenge); err != nil {
-		log.Printf("grupo=%d falha ao gravar captcha", group.ID)
+		m.recordGroup(ctx, group.ID, 0, "Falha ao gravar captcha", "")
 		return false
 	}
 	m.deleteCaptchaPrompt(ctx, previous)
@@ -118,12 +118,12 @@ func (m moderator) startCaptcha(ctx context.Context, updateID int64, update tele
 		return true
 	}
 	if err := m.store.setCaptchaMessage(ctx, challenge, messageID); err != nil {
-		log.Printf("grupo=%d mensagem=%d falha ao vincular a mensagem ao captcha", group.ID, messageID)
+		m.record(ctx, group, messageID, "Falha ao vincular mensagem ao captcha", "")
 		challenge.MessageID = messageID
 		m.deleteCaptchaPrompt(ctx, challenge)
 		return true
 	}
-	m.record(ctx, group, messageID, "Captcha iniciado", fmt.Sprintf("Usuário %d", user.ID))
+	m.record(ctx, group, messageID, "Captcha iniciado", fmt.Sprintf("Usuário %d · aguardando resposta por %s", user.ID, timeout))
 	return true
 }
 
@@ -131,6 +131,7 @@ func (m moderator) publishCaptcha(ctx context.Context, challenge welcomeCaptcha,
 	if err := m.setCaptchaRestriction(ctx, challenge, true); err != nil {
 		return 0, err
 	}
+	m.recordGroup(ctx, challenge.GroupID, 0, "Restrição do captcha aplicada", fmt.Sprintf("Usuário %d", challenge.UserID))
 	type button struct {
 		Text string `json:"text"`
 		Data string `json:"callback_data"`
@@ -175,10 +176,10 @@ func (m moderator) answerCaptcha(ctx context.Context, query telegramCallback) {
 	switch {
 	case !ok || userErr != nil || answerErr != nil || userID <= 0 ||
 		query.Message == nil || query.Message.ID <= 0 || query.Message.Chat.Type != "supergroup":
-		m.replyCaptcha(ctx, query.ID, "Captcha inválido.")
+		m.answerButton(ctx, query, "Captcha inválido.")
 		return
 	case userID != query.From.ID:
-		m.replyCaptcha(ctx, query.ID, "Este captcha é de outro membro.")
+		m.answerButton(ctx, query, "Este captcha é de outro membro.")
 		return
 	}
 
@@ -186,17 +187,17 @@ func (m moderator) answerCaptcha(ctx context.Context, query telegramCallback) {
 	challenge, err := m.store.captcha(ctx, groupID, userID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows) || err == nil && (challenge.MessageID != query.Message.ID || challenge.Outcome != ""):
-		m.replyCaptcha(ctx, query.ID, "Este captcha já foi encerrado.")
+		m.answerButton(ctx, query, "Este captcha já foi encerrado.")
 		return
 	case err != nil:
-		log.Printf("grupo=%d falha ao consultar resposta do captcha", groupID)
-		m.replyCaptcha(ctx, query.ID, "Não foi possível conferir a resposta. Tente novamente.")
+		m.recordGroup(ctx, groupID, query.Message.ID, "Falha ao consultar resposta do captcha", "")
+		m.answerButton(ctx, query, "Não foi possível conferir a resposta. Tente novamente.")
 		return
 	}
 	group, err := m.store.settings(ctx, groupID)
 	if err != nil {
-		log.Printf("grupo=%d falha ao consultar preferências do captcha", groupID)
-		m.replyCaptcha(ctx, query.ID, "Não foi possível conferir a resposta. Tente novamente.")
+		m.recordGroup(ctx, groupID, query.Message.ID, "Falha ao consultar preferências do captcha", "")
+		m.answerButton(ctx, query, "Não foi possível conferir a resposta. Tente novamente.")
 		return
 	}
 
@@ -211,8 +212,8 @@ func (m moderator) answerCaptcha(ctx context.Context, query telegramCallback) {
 		challenge.Outcome, response = captchaApproved, "Resposta correta! Bem-vindo ao grupo."
 	}
 	if err := m.store.setCaptchaOutcome(ctx, challenge); err != nil {
-		log.Printf("grupo=%d falha ao registrar resposta do captcha", groupID)
-		m.replyCaptcha(ctx, query.ID, "Não foi possível registrar a resposta. Tente novamente.")
+		m.recordGroup(ctx, groupID, query.Message.ID, "Falha ao registrar resposta do captcha", "")
+		m.answerButton(ctx, query, "Não foi possível registrar a resposta. Tente novamente.")
 		return
 	}
 	applied, finished := m.finishCaptcha(ctx, group, challenge)
@@ -221,13 +222,25 @@ func (m moderator) answerCaptcha(ctx context.Context, query telegramCallback) {
 	} else if !applied && challenge.Outcome != captchaCanceled {
 		response = "O captcha foi encerrado porque sua situação no grupo mudou."
 	}
-	m.replyCaptcha(ctx, query.ID, response)
+	m.answerButton(ctx, query, response)
 }
 
-func (m moderator) replyCaptcha(ctx context.Context, queryID, text string) {
-	params := url.Values{"callback_query_id": {queryID}, "text": {text}}
+func (m moderator) answerButton(ctx context.Context, query telegramCallback, text string) {
+	params := url.Values{"callback_query_id": {query.ID}, "text": {text}}
 	var answered bool
-	_ = m.telegram.post(ctx, m.client, m.token, "answerCallbackQuery", params, &answered)
+	err := m.telegram.post(ctx, m.client, m.token, "answerCallbackQuery", params, &answered)
+	if query.Message == nil {
+		return
+	}
+	kind := "Resposta a botão enviada"
+	if err != nil || !answered {
+		kind = "Falha ao responder a botão"
+	}
+	if query.Message.Chat.Type == "private" {
+		m.recordGroup(ctx, configOrigin(query.Data), 0, kind, "Menu de configuração no privado.")
+		return
+	}
+	m.recordGroup(ctx, query.Message.Chat.ID, query.Message.ID, kind, text)
 }
 
 func (m moderator) sweepCaptchas(parent context.Context) {
@@ -246,7 +259,7 @@ func (m moderator) sweepCaptchas(parent context.Context) {
 		}
 		group, err := m.store.settings(ctx, challenge.GroupID)
 		if err != nil {
-			log.Printf("grupo=%d falha ao consultar preferências do captcha", challenge.GroupID)
+			m.recordGroup(ctx, challenge.GroupID, challenge.MessageID, "Falha ao consultar preferências do captcha", "")
 			continue
 		}
 		switch {
@@ -266,13 +279,13 @@ func (m moderator) finishCaptcha(ctx context.Context, group dashboardGroup, chal
 		retryErr := m.store.retryCaptcha(retryCtx, challenge)
 		cancel()
 		if retryErr != nil {
-			log.Printf("grupo=%d falha ao reagendar resolução do captcha", group.ID)
+			m.recordGroup(ctx, group.ID, challenge.MessageID, "Falha ao reagendar resolução do captcha", "")
 		}
 		m.record(ctx, group, challenge.MessageID, "Falha ao concluir captcha", fmt.Sprintf("Usuário %d: %s", challenge.UserID, err))
 		return false, false
 	}
 	if err := m.store.deleteCaptcha(ctx, challenge); err != nil {
-		log.Printf("grupo=%d falha ao encerrar captcha", group.ID)
+		m.recordGroup(ctx, group.ID, challenge.MessageID, "Falha ao encerrar captcha", "")
 		return applied, false
 	}
 	m.deleteCaptchaPrompt(ctx, challenge)
@@ -348,6 +361,8 @@ func (m moderator) deleteCaptchaPrompt(ctx context.Context, challenge welcomeCap
 	params.Set("message_id", strconv.FormatInt(challenge.MessageID, 10))
 	var deleted bool
 	if err := m.telegram.post(ctx, m.client, m.token, "deleteMessage", params, &deleted); err != nil || !deleted {
-		log.Printf("grupo=%d mensagem=%d falha ao apagar mensagem do captcha", challenge.GroupID, challenge.MessageID)
+		m.recordGroup(ctx, challenge.GroupID, challenge.MessageID, "Falha ao apagar mensagem do captcha", "")
+	} else {
+		m.recordGroup(ctx, challenge.GroupID, challenge.MessageID, "Mensagem do captcha apagada", "")
 	}
 }

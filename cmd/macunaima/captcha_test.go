@@ -412,15 +412,15 @@ func TestCaptchaTimeoutCommand(t *testing.T) {
 		t.Fatalf("prazo vazou para outro grupo: %+v, %v", other.Captcha, err)
 	}
 	events, err := store.events(ctx, -101, 0)
-	if err != nil || len(events) != 1 || events[0].Kind != "settings" ||
-		!strings.Contains(events[0].Detail, "24 horas") || !strings.Contains(events[0].Detail, "administrador 789") {
+	if err != nil || len(events) != 2 || events[0].Kind != "Resposta enviada /captcha" || events[1].Kind != "settings" ||
+		!strings.Contains(events[1].Detail, "24 horas") || !strings.Contains(events[1].Detail, "administrador 789") {
 		t.Fatalf("alteração ausente da auditoria: %+v, %v", events, err)
 	}
 	if !m.handleCommand(ctx, group, message, time.Now()) {
 		t.Fatal("comando repetido não foi tratado")
 	}
-	if events, err := store.events(ctx, -101, 0); err != nil || len(events) != 1 {
-		t.Fatalf("comando sem mudança gerou auditoria: %+v, %v", events, err)
+	if events, err := store.events(ctx, -101, 0); err != nil || len(events) != 3 || events[0].Kind != "Resposta enviada /captcha" {
+		t.Fatalf("comando sem alteração deve registrar apenas a resposta: %+v, %v", events, err)
 	}
 }
 

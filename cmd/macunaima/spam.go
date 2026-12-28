@@ -214,6 +214,9 @@ func (m moderator) requestGemini(ctx context.Context, payload []byte, avatar *av
 		if avatar != nil || attempt > 0 || delay > 15*time.Second {
 			return nil, lastErr
 		}
+		if m.auditGeminiRetry != nil {
+			m.auditGeminiRetry(lastErr, delay)
+		}
 		pause(ctx, delay)
 		if ctx.Err() != nil {
 			return nil, lastErr

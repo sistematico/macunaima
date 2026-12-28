@@ -15,18 +15,19 @@ import (
 )
 
 type moderator struct {
-	configInputs map[int64]configInput
-	avatars      chan avatarJob
-	roles        chan telegramMessage
-	bursts       map[burstKey]*spamBurst
-	store        dashboardStore
-	bot          telegramBot
-	client       *http.Client
-	token        string
-	telegram     telegramEndpoint
-	geminiKey    string
-	geminiQuota  geminiQuota
-	python       string
+	configInputs     map[int64]configInput
+	avatars          chan avatarJob
+	roles            chan telegramMessage
+	bursts           map[burstKey]*spamBurst
+	store            dashboardStore
+	bot              telegramBot
+	client           *http.Client
+	token            string
+	telegram         telegramEndpoint
+	geminiKey        string
+	geminiQuota      geminiQuota
+	auditGeminiRetry func(error, time.Duration)
+	python           string
 }
 
 type telegramMember struct {
@@ -200,7 +201,13 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 			eligible := change.Chat.Type == "supergroup" && change.New.canBan()
 			dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			return m.store.trackBanGroup(dbCtx, change.Chat.ID, eligible) == nil
+			err := m.store.trackBanGroup(dbCtx, change.Chat.ID, eligible)
+			if err != nil {
+				m.recordGroup(ctx, change.Chat.ID, 0, "Falha ao atualizar permissões do bot", "")
+			} else {
+				m.recordGroup(ctx, change.Chat.ID, 0, "Permissões do bot atualizadas", "Estado no Telegram: "+change.New.Status)
+			}
+			return err == nil
 		}
 	case update.ChatMember != nil:
 		change := update.ChatMember
@@ -225,6 +232,7 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 		if err != nil {
 			return false
 		}
+		m.record(ctx, group, 0, "Entrada de membro", "Usuário "+strconv.FormatInt(change.New.User.ID, 10))
 		if change.Chat.Type == "supergroup" && group.CaptchaEnabled && group.LogChannelID != 0 {
 			if !m.startCaptcha(ctx, update.ID, *change, group) {
 				return false
@@ -235,6 +243,7 @@ func (m moderator) handleUpdate(ctx context.Context, update telegramUpdate) bool
 		if group.AvatarLimit > 0 && m.geminiKey != "" {
 			select {
 			case m.avatars <- avatarJob{group.ID, change.New.User.ID}:
+				m.record(ctx, group, 0, "Análise de avatar enfileirada", "Usuário "+strconv.FormatInt(change.New.User.ID, 10))
 			default:
 				m.record(ctx, group, 0, "Análise de avatar ignorada", "Fila cheia.")
 			}
@@ -284,13 +293,15 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("grupo=%d mensagem=%d falha ao consultar preferências", message.Chat.ID, message.ID)
+			m.recordGroup(ctx, message.Chat.ID, message.ID, "Falha ao consultar preferências", "Atualização pendente.")
 		}
 		return false
 	}
 	if username := groupUsername(message.Chat.Username); username != group.Username {
 		if _, err := m.store.db.Exec(ctx, "UPDATE macunaima_groups SET username = $1 WHERE id = $2 AND username = $3", username, group.ID, group.Username); err != nil {
-			log.Printf("grupo=%d falha ao atualizar nome público", group.ID)
+			m.record(ctx, group, message.ID, "Falha ao atualizar nome público", "")
+		} else {
+			m.record(ctx, group, message.ID, "Nome público do grupo atualizado", "Cadastro sincronizado com o Telegram.")
 		}
 	}
 	if message.EditDate == 0 && m.handleCommand(ctx, group, message, started) {
@@ -322,6 +333,7 @@ func (m moderator) moderate(ctx context.Context, message *telegramMessage) bool 
 			// Textos curtos esperam a continuação, para gastar uma só requisição com a sequência.
 			if burst.dueAt.IsZero() {
 				burst.dueAt = now.Add(burstDelay)
+				m.record(ctx, group, message.ID, "Aguardando continuação da mensagem", "Análise de spam em "+burstDelay.String()+".")
 			}
 		} else if m.analyzeBurst(ctx, group, burst) {
 			m.removeBurst(ctx, group, burst, burstKey{message.Chat.ID, message.From.ID}, message.ID)
@@ -460,6 +472,25 @@ func (m moderator) deleteTelegramMessage(ctx context.Context, groupID, messageID
 	return nil
 }
 
+// Tarefas assíncronas e respostas privadas usam o canal atual do grupo de origem.
+// A própria entrega de auditoria não gera um novo evento.
+func (m moderator) recordGroup(parent context.Context, groupID, messageID int64, kind, detail string) {
+	if groupID >= 0 || m.store.db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
+	defer cancel()
+	group := dashboardGroup{ID: groupID}
+	err := m.store.db.QueryRow(ctx, "SELECT log_channel_id FROM macunaima_groups WHERE id=$1", groupID).Scan(&group.LogChannelID)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			log.Printf("grupo=%d falha ao consultar canal de auditoria para %s", groupID, kind)
+		}
+		return
+	}
+	m.record(parent, group, messageID, kind, detail)
+}
+
 func (m moderator) record(parent context.Context, group dashboardGroup, messageID int64, kind, detail string) bool {
 	return m.recordEvent(parent, group, messageID, kind, detail, "", "")
 }
@@ -485,6 +516,7 @@ func (m moderator) recordAction(ctx context.Context, group dashboardGroup, messa
 }
 
 func (m moderator) recordEvent(parent context.Context, group dashboardGroup, messageID int64, kind, detail, author, removedContent string) bool {
+	detail = strings.ReplaceAll(m.redactCredentials(detail), "\x00", "�")
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
 	defer cancel()
 	_, err := m.store.db.Exec(ctx, `

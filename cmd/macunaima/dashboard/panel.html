@@ -227,6 +227,14 @@
           <label class="setting"><span><strong>Avatares por dia</strong><small>Use 0 para desligar. Envia a foto de perfil de novos membros ao Gemini para detectar nudez ou conteúdo sexual explícito. Compartilha a cota do anti-spam e apenas registra suspeitas para revisão.</small></span><input class="number" type="number" name="avatar_limit" min="0" max="100" value="{{.Group.AvatarLimit}}" required></label>
         </details>
         <details class="preference" {{if .Error}}open{{end}}>
+          <summary>Regras do grupo <small>/regras</small></summary>
+          <div class="welcome-editor">
+            <label for="group-rules">Texto das regras</label>
+            <textarea id="group-rules" name="rules" rows="6" maxlength="4096" aria-describedby="rules-help" placeholder="1. Respeite os demais participantes.&#10;2. Evite anúncios sem autorização.">{{.Group.Rules}}</textarea>
+            <small id="rules-help">Qualquer membro pode consultar este texto com /regras. Use até 4.096 caracteres. Para remover as regras, apague o texto e salve.</small>
+          </div>
+        </details>
+        <details class="preference" {{if .Error}}open{{end}}>
           <summary>Moderação <small>Spam, nudez e punições</small></summary>
         <div class="settings-grid">
           <fieldset>

@@ -299,7 +299,7 @@ func (m moderator) syncBans(ctx context.Context) {
 		})
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			log.Printf("grupo=%d usuário=%d falha ao sincronizar banimento com o Telegram", groupID, userID)
+			m.recordGroup(ctx, groupID, 0, "Falha ao sincronizar banimento", fmt.Sprintf("Usuário %d", userID))
 		}
 		pause(ctx, time.Second)
 	}

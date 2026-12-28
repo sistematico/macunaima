@@ -12,7 +12,7 @@ func TestConfigMenus(t *testing.T) {
 	g := dashboardGroup{ID: -1001234567890, Title: "<grupo>"}
 	g.SpamPunishment.Action = muteMember
 	g.Captcha.Questions = []captchaQuestion{{Prompt: "<teste>"}}
-	for _, page := range []string{"home", "spam", "nudity", "limits", "captcha", "logs", "questions", "q0"} {
+	for _, page := range []string{"home", "rules", "clearRules", "spam", "nudity", "limits", "captcha", "logs", "questions", "q0"} {
 		menu := buildConfigMenu(&g, page)
 		if strings.Contains(menu.text, "<grupo>") || strings.Contains(menu.text, "<teste>") || len(menu.actions) == 0 {
 			t.Fatal(page, menu.text)

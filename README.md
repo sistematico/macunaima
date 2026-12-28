@@ -8,6 +8,24 @@ O processo Go valida `BOT_TOKEN` na inicialização e recebe mensagens novas e e
 
 O código, os testes e os recursos incorporados ao binário ficam em `cmd/macunaima`. Os scripts e playbooks da VPS ficam em `deploy`.
 
+## Índice
+
+- [Painel com Podman](#painel-com-podman)
+  - [Usar um PostgreSQL existente](#usar-um-postgresql-existente)
+  - [Analisar mídias acima de 20 MB na VPS](#analisar-mídias-acima-de-20-mb-na-vps)
+- [Comandos no Telegram](#comandos-no-telegram)
+  - [Comandos para o BotFather](#comandos-para-o-botfather)
+  - [Configuração no privado](#configuração-no-privado)
+  - [Permissões e comportamento no grupo](#permissões-e-comportamento-no-grupo)
+  - [Regras do grupo](#regras-do-grupo)
+  - [Agenda regional](#agenda-regional)
+- [Moderação e auditoria](#moderação-e-auditoria)
+- [Preparar o ambiente](#preparar-o-ambiente)
+- [Deploy na VPS](#deploy-na-vps)
+  - [Deploy automático pelo GitHub Actions](#deploy-automático-pelo-github-actions)
+  - [Configurar o GitHub](#configurar-o-github)
+  - [Verificar o deploy](#verificar-o-deploy)
+
 ## Painel com Podman
 
 O painel usa Go 1.25, PostgreSQL e HTMX 4.0.2. Ele permite buscar grupos por nome ou ID e configurar os filtros. Nas preferências de cada grupo, abra **Logs do grupo** para consultar seu histórico de auditoria. No menu do painel, **Logs globais** reúne os eventos de todos os grupos e identifica a origem de cada registro. As duas páginas exibem 20 eventos por vez. O bot aplica as preferências salvas às próximas mensagens e usa o PostgreSQL para manter o histórico e a fila de entrega dos logs. [HTMX 4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2)
@@ -59,6 +77,7 @@ No painel, abra **Ajuda** (`/help`) para consultar os comandos e exemplos. No Te
 
 | Quem pode usar | Exemplo | Como usar |
 | --- | --- | --- |
+| Todos no grupo | `/regras` | Consulte as regras cadastradas para este grupo. |
 | Todos no grupo | `/role` | Envie sem argumentos para ver a agenda local de hoje e amanhã. |
 | Membros sem cargo de administrador | `/report` ou `/reportar` | Responda à mensagem suspeita para incluí-la na denúncia. |
 | Administradores | `/config` | Abra as preferências do grupo em conversa privada. |
@@ -66,6 +85,27 @@ No painel, abra **Ajuda** (`/help`) para consultar os comandos e exemplos. No Te
 | Administradores | `/ban Spam recorrente` | Responda à mensagem do membro para bani-lo do supergrupo. |
 | Administradores | `/captcha` ou `/captcha 10` | Consulte o estado ou defina o prazo em minutos. |
 | Administradores | `/ping` | Confira se o bot responde e veja o tempo de processamento. |
+
+### Comandos para o BotFather
+
+Envie `/setcommands` ao [@BotFather](https://t.me/BotFather), selecione o Macunaíma e cole o bloco inteiro em uma única mensagem.
+
+```text
+regras - Consulte as regras deste grupo
+role - Veja a agenda local de hoje e amanhã
+report - Denuncie uma mensagem aos administradores
+reportar - Denuncie uma mensagem aos administradores
+config - Abra as configurações do grupo no privado (admin)
+del - Apague a mensagem respondida (admin)
+apagar - Apague a mensagem respondida com aviso opcional (admin)
+ban - Bana permanentemente o autor da mensagem respondida (admin)
+captcha - Consulte ou altere o prazo do captcha em minutos (admin)
+ping - Confira o tempo de resposta do bot (admin)
+start - Abra a configuração pelo link gerado por /config (privado)
+cancelar - Cancele a edição pendente (privado)
+```
+
+O menu inclui os nomes alternativos e os comandos privados. Para usar `/start`, abra o link gerado por `/config` no grupo. O botão **Iniciar** envia o identificador necessário.
 
 ### Configuração no privado
 
@@ -80,6 +120,15 @@ Depois de enviar `/config` no grupo, toque em **Abrir configurações** e em **I
 - **`/captcha [minutos]`**. Administradores consultam o estado do captcha e o prazo atual ou definem um novo prazo para responder, de 1 a 1440 minutos (por exemplo, `/captcha 60`). O valor é o mesmo do painel, vale para os próximos desafios do grupo e fica registrado na auditoria.
 - **`/role` (rolê)**. Membros e administradores podem consultar a agenda de hoje e amanhã no horário da cidade do grupo. O bot prioriza o endereço público no formato cidade_UF (por exemplo, `@campo_grande_ms` para Campo Grande/MS). Também procura o município e o estado no nome e na descrição. Em caso de homônimos, inclua a UF. Sem localização clara ou atrações com fonte, o bot avisa no grupo.
 - **`/ping`**. Administradores recebem `pong` com o tempo de processamento em milissegundos até o envio da resposta.
+
+### Regras do grupo
+
+Envie `/regras` ou `/regras@NomeDoBot` no grupo para ler as regras atuais. Se o campo estiver vazio, o bot informa que ainda não há regras cadastradas. Cada grupo tem seu próprio texto e as alterações valem imediatamente.
+
+- **No painel**, abra **Grupos → Preferências → Regras do grupo**. Digite o texto e clique em **Salvar preferências**. Para remover as regras, limpe o campo e salve.
+- **No Telegram**, um administrador envia `/config` no grupo, abre o menu privado e escolhe **Regras do grupo → Editar regras**. Responda à solicitação com o texto completo em uma mensagem ou use `/cancelar`. Para excluir o texto, escolha **Remover regras → Confirmar remoção**.
+
+Use texto simples de até 4.096 caracteres, com quebras de linha se desejar. As consultas e alterações ficam registradas na auditoria sem reproduzir o texto das regras. O comando publica as orientações do grupo e não altera os filtros automáticos.
 
 ### Agenda regional
 
@@ -108,7 +157,7 @@ A identificação é local. O arquivo `cmd/macunaima/municipios.tsv` reúne sigl
   Em **Editar perguntas e respostas**, cadastre até 10 perguntas por grupo, com respostas corretas e alternativas incorretas, uma por linha. O bot sorteia uma pergunta e uma das respostas corretas, completa o teclado com alternativas incorretas e embaralha a ordem. Cadastre alternativas incorretas suficientes para preencher os demais botões.
 
   Cada grupo pode definir o prazo para responder (1 a 1440 minutos, ou seja, até 24 horas), o número de alternativas (2 a 6) e a espera para voltar ao grupo após uma resposta errada ou a expiração (1 a 1440 minutos). Os padrões são 5 minutos, 4 alternativas e 1 minuto, respectivamente. Só o destinatário pode responder, e o acerto libera o envio de mensagens. Administradores e bots são isentos. Os desafios pendentes sobrevivem a reinícios e mantêm as regras da publicação, mesmo após edições no painel. Desativar a opção cancela os desafios pendentes. Se o serviço ficar indisponível, o Telegram libera a restrição automaticamente após o dobro do prazo original do desafio. [Permissões de membros na API do Telegram](https://core.telegram.org/bots/api#restrictchatmember)
-- **Auditoria.** O canal recebe alterações do painel, resultados das análises, isenções, tentativas de remoção, remoções e erros. Os cards usam 🟥 para falhas e rejeições, 🟧 para detecções e medidas de moderação, 🟨 para avisos, denúncias e ações pendentes, 🟩 para aprovações e liberações, 🟪 para configurações e 🟦 para informações gerais. Cada evento identifica o grupo e, quando aplicável, a mensagem. O histórico e o canal recebem metadados, mensagens de erro resumidas e os motivos informados no `/ban`. Ao trocar o canal nas preferências do grupo, registros anteriores sem destino entram na fila.
+- **Auditoria.** As ações do bot em grupos cadastrados aparecem em **Logs do grupo**, em **Logs globais** e na fila do canal do grupo. A auditoria inclui comandos e respostas, ações de configuração, mensagens enviadas pelo painel, entrada de membros, boas-vindas, captchas, análises, isenções, avisos, punições, remoções, esperas e falhas. No `/role`, acompanhe pelo número da mensagem o pedido, a localização, o uso do cache, a espera por cota com previsão de retomada em UTC, a nova tentativa, o resultado e o envio. Pedidos agrupados indicam a mensagem da consulta pendente. A entrega da auditoria atualiza o próprio registro para evitar um ciclo de publicações. Os cards usam 🟥 para falhas e rejeições, 🟧 para detecções e medidas de moderação, 🟨 para avisos, denúncias e ações pendentes, 🟩 para aprovações e liberações, 🟪 para configurações e 🟦 para informações gerais. Cada evento identifica o grupo e, quando aplicável, a mensagem. O histórico e o canal recebem metadados, mensagens de erro resumidas e os motivos informados no `/ban`. Ao trocar o canal nas preferências do grupo, registros anteriores sem destino entram na fila.
 - **Falhas de publicação.** A fila fica no PostgreSQL e tenta publicar de novo um minuto após cada falha. A entrega posterior registra a falha anterior. Um envio sem confirmação pode ser repetido com o mesmo ID de evento. Eventos já associados a um canal mantêm aquele destino após trocas no painel. Durante falhas ao gravar no banco, o serviço tenta publicar diretamente se já tiver o ID do canal. Falhas gerais sem destino conhecido aparecem no log do processo.
 
 ## Preparar o ambiente

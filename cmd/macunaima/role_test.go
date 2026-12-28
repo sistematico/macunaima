@@ -97,7 +97,7 @@ func TestRoleByGroup(t *testing.T) {
 		if job.Chat.ID != id {
 			t.Fatal(job)
 		}
-		result := m.todayRole(t.Context(), job.Chat, cache, now)
+		result := m.todayRole(t.Context(), job, cache, now)
 		if !strings.HasPrefix(result.text, want) {
 			t.Fatal(result)
 		}
@@ -110,7 +110,7 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	defer cancel()
 	m := moderator{roles: make(chan telegramMessage, 4), store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestInterval: time.Second, requestsPerDay: 10}}
 	msg := telegramMessage{ID: 17, Chat: telegramChat{ID: -1}}
-	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title) VALUES(-1,'Grupo')`); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title,log_channel_id) VALUES(-1,'Grupo',-901),(-2,'Outro',-902)`); err != nil {
 		t.Fatal(err)
 	}
 	sent := make(chan string, 2)
@@ -125,13 +125,20 @@ func TestRoleWaitsForQuota(t *testing.T) {
 			}
 			result = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"NENHUM"}]}}]}`
 		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			want := "-901"
+			if r.FormValue("text") == noRole {
+				want = "-1"
+			}
+			if id := r.FormValue("chat_id"); id != want {
+				t.Errorf("envio fora do grupo ou canal: %s", id)
+			}
 			sent <- r.FormValue("text")
 			result = `{"ok":true,"result":{"message_id":99}}`
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(result))}, nil
 	})}
 	now := time.Now()
-	result := m.todayRole(ctx, msg.Chat, nil, now)
+	result := m.todayRole(ctx, msg, nil, now)
 	if result.retryAt.Sub(now) < 599*time.Second || result.text != "" {
 		t.Fatalf("pausa HTTP 429: %+v", result)
 	}
@@ -160,6 +167,42 @@ func TestRoleWaitsForQuota(t *testing.T) {
 	<-done
 	if calls != 2 {
 		t.Fatalf("%d consultas", calls)
+	}
+	events, err := m.store.events(t.Context(), -1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]bool{"Comando /role recebido": true, "Consulta /role iniciada": true, "Pedido /role agrupado": true, "Consulta /role retomada": true, "Consulta /role concluída": true, "Resposta /role enviada": true, "Aguardando cota para /role": true}
+	for _, e := range events {
+		if e.GroupID != -1 || e.ChannelID != -901 || e.MessageID != 17 || e.Delivered {
+			t.Fatalf("destino ou mensagem incorreta: %+v", e)
+		}
+		if e.Kind == "Aguardando cota para /role" {
+			if !strings.Contains(e.Detail, "HTTP 429") {
+				continue
+			}
+			card := auditCard(e.ID, e.GroupID, e.groupEvent)
+			if err := m.sendAudit(t.Context(), e.ID, e.GroupID, e.groupEvent); err != nil {
+				t.Fatal(err)
+			}
+			if published := <-sent; published != card {
+				t.Fatal("publicação da espera diverge do registro")
+			}
+			if !strings.Contains(card, "nova tentativa em") || !strings.Contains(card, "UTC") || !strings.Contains(card, "Campo Grande/MS") {
+				t.Fatalf("espera incompleta: %s", card)
+			}
+		}
+		delete(expected, e.Kind)
+	}
+	if len(expected) > 0 {
+		t.Fatalf("eventos ausentes: %v", expected)
+	}
+	again, err := m.store.events(t.Context(), -1, 0)
+	if err != nil || len(again) != len(events) {
+		t.Fatal("entrega da auditoria gerou outro evento")
+	}
+	if other, err := m.store.events(t.Context(), -2, 0); err != nil || len(other) != 0 {
+		t.Fatalf("auditoria em outro grupo: %v %v", other, err)
 	}
 	if _, err := db.Exec(t.Context(), `UPDATE macunaima_gemini_quota SET requests=10,next_request_at='-infinity'`); err != nil {
 		t.Fatal(err)

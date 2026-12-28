@@ -93,9 +93,10 @@ func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
 	params.Set("link_preview_options", `{"is_disabled":true}`)
 	id, err := m.postMessage(ctx, params, welcomeHTML(w.Text))
 	if err != nil {
-		log.Printf("grupo=%d falha ao enviar boas-vindas", group.ID)
+		m.record(ctx, group, 0, "Falha ao enviar boas-vindas", err.Error())
 		return
 	}
+	m.record(ctx, group, id, "Boas-vindas enviadas", "")
 	if w.Unit == "" {
 		return
 	}
@@ -103,7 +104,9 @@ func (m moderator) sendWelcome(ctx context.Context, group dashboardGroup) {
         INSERT INTO macunaima_welcome_deletions (group_id, message_id, delete_at)
         VALUES ($1, $2, now() + $3::integer * interval '1 minute')`, group.ID, id, w.Amount*durationUnitMinutes(w.Unit))
 	if err != nil {
-		log.Printf("grupo=%d falha ao agendar remoção das boas-vindas", group.ID)
+		m.record(ctx, group, id, "Falha ao agendar remoção das boas-vindas", "")
+	} else {
+		m.record(ctx, group, id, "Remoção de boas-vindas agendada", "Prazo em minutos: "+strconv.Itoa(w.Amount*durationUnitMinutes(w.Unit)))
 	}
 }
 
@@ -137,11 +140,13 @@ func (m moderator) deleteDueWelcomes(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if m.deleteTelegramMessage(ctx, item.Group, item.Message) != nil {
+		if err := m.deleteTelegramMessage(ctx, item.Group, item.Message); err != nil {
+			m.recordGroup(ctx, item.Group, item.Message, "Falha ao remover boas-vindas", err.Error())
 			continue
 		}
+		m.recordGroup(ctx, item.Group, item.Message, "Boas-vindas removidas", "Prazo encerrado.")
 		if _, err := m.store.db.Exec(ctx, "DELETE FROM macunaima_welcome_deletions WHERE group_id=$1 AND message_id=$2", item.Group, item.Message); err != nil {
-			log.Printf("grupo=%d falha ao concluir remoção de boas-vindas", item.Group)
+			m.recordGroup(ctx, item.Group, item.Message, "Falha ao concluir remoção de boas-vindas", "Agendamento não removido.")
 		}
 	}
 }

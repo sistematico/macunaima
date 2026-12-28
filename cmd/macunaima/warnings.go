@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -67,10 +66,11 @@ func (m moderator) warnMember(ctx context.Context, group dashboardGroup, message
 		m.recordAction(ctx, group, message, "Falha ao enviar aviso", err.Error())
 		return id, false
 	}
+	m.record(ctx, group, notice, "Aviso enviado", detail)
 	dbCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if _, err := m.store.db.Exec(dbCtx, `UPDATE macunaima_member_warnings SET notice_message_id = $2 WHERE id = $1`, id, notice); err != nil {
-		log.Printf("grupo=%d aviso=%d falha ao gravar a mensagem do aviso", group.ID, id)
+		m.record(ctx, group, notice, "Falha ao vincular mensagem ao aviso", detail)
 	}
 	return id, false
 }
@@ -82,6 +82,8 @@ func (m moderator) clearWarnings(ctx context.Context, group dashboardGroup, mess
 	if _, err := m.store.db.Exec(dbCtx, `DELETE FROM macunaima_member_warnings WHERE group_id = $1 AND user_id = $2 AND id <= $3`,
 		group.ID, message.From.ID, lastID); err != nil {
 		m.recordAction(ctx, group, message, "Falha ao zerar avisos", "Os avisos do autor continuam registrados.")
+	} else {
+		m.record(ctx, group, message.ID, "Avisos zerados", fmt.Sprintf("Usuário %d", message.From.ID))
 	}
 }
 
@@ -125,6 +127,8 @@ func (m moderator) finishWarningNotice(ctx context.Context, group dashboardGroup
 	var edited json.RawMessage
 	if err := m.telegram.post(ctx, m.client, m.token, "editMessageText", params, &edited); err != nil {
 		m.record(ctx, group, removed.NoticeID, "Falha ao atualizar aviso", err.Error())
+	} else {
+		m.record(ctx, group, removed.NoticeID, "Mensagem de aviso atualizada", "")
 	}
 }
 
@@ -132,37 +136,41 @@ func (m moderator) answerWarning(ctx context.Context, query telegramCallback) {
 	id, err := strconv.ParseInt(strings.TrimPrefix(query.Data, warningCallbackPrefix), 10, 64)
 	if err != nil || id <= 0 || query.Message == nil ||
 		query.Message.Chat.Type != "group" && query.Message.Chat.Type != "supergroup" {
-		m.replyCaptcha(ctx, query.ID, "Aviso inválido.")
+		m.answerButton(ctx, query, "Aviso inválido.")
 		return
 	}
 	groupID := query.Message.Chat.ID
 	admin, err := m.chatMember(ctx, groupID, query.From.ID)
 	switch {
 	case err != nil:
-		m.replyCaptcha(ctx, query.ID, "Não foi possível verificar suas permissões. Tente novamente.")
+		m.answerButton(ctx, query, "Não foi possível verificar suas permissões. Tente novamente.")
 		return
 	case !admin.isAdmin():
-		m.replyCaptcha(ctx, query.ID, "Somente administradores podem remover avisos.")
+		m.answerButton(ctx, query, "Somente administradores podem remover avisos.")
 		return
 	}
 	group, err := m.store.settings(ctx, groupID)
 	if err != nil {
-		m.replyCaptcha(ctx, query.ID, "Não foi possível remover o aviso. Tente novamente.")
+		m.answerButton(ctx, query, "Não foi possível remover o aviso. Tente novamente.")
 		return
 	}
 	removed, err := m.store.removeWarning(ctx, groupID, id)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		m.replyCaptcha(ctx, query.ID, "Este aviso já foi removido ou levou a uma punição.")
+		m.answerButton(ctx, query, "Este aviso já foi removido ou levou a uma punição.")
 		var edited json.RawMessage
 		params := chatParams(groupID)
 		params.Set("message_id", strconv.FormatInt(query.Message.ID, 10))
 		params.Set("reply_markup", `{"inline_keyboard":[]}`)
-		_ = m.telegram.post(ctx, m.client, m.token, "editMessageReplyMarkup", params, &edited)
+		if err := m.telegram.post(ctx, m.client, m.token, "editMessageReplyMarkup", params, &edited); err != nil {
+			m.record(ctx, group, query.Message.ID, "Falha ao remover botão de aviso", err.Error())
+		} else {
+			m.record(ctx, group, query.Message.ID, "Botão de aviso removido", "")
+		}
 		return
 	case err != nil:
-		log.Printf("grupo=%d aviso=%d falha ao remover aviso", groupID, id)
-		m.replyCaptcha(ctx, query.ID, "Não foi possível remover o aviso. Tente novamente.")
+		m.record(ctx, group, query.Message.ID, "Falha ao remover aviso", fmt.Sprintf("Aviso %d", id))
+		m.answerButton(ctx, query, "Não foi possível remover o aviso. Tente novamente.")
 		return
 	}
 	adminName := query.From.FirstName
@@ -175,7 +183,7 @@ func (m moderator) answerWarning(ctx context.Context, query telegramCallback) {
 		removed.NoticeID = query.Message.ID
 	}
 	m.finishWarningNotice(ctx, group, removed, "por "+warningMention(query.From.ID, adminName))
-	m.replyCaptcha(ctx, query.ID, "Aviso removido.")
+	m.answerButton(ctx, query, "Aviso removido.")
 }
 
 func (p punishment) describe() string {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -17,13 +16,17 @@ const noRole = "Não encontrei atrações confirmadas para hoje nem para amanhã
 const unavailableRole = "Não consegui consultar a agenda de hoje. Tente novamente mais tarde."
 
 func (m moderator) roleCommand(ctx context.Context, msg *telegramMessage) {
+	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Comando /role recebido", "Consulta da agenda regional.")
+	reason := "Gemini não configurado."
 	if m.geminiKey != "" {
+		reason = "Fila de consultas cheia."
 		select {
 		case m.roles <- telegramMessage{ID: msg.ID, Chat: msg.Chat}:
 			return
 		default:
 		}
 	}
+	m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao enfileirar /role", reason)
 	m.reply(ctx, msg, unavailableRole)
 }
 
@@ -56,20 +59,26 @@ func (m moderator) processRoles(ctx context.Context) {
 		var msg telegramMessage
 		select {
 		case <-ctx.Done():
+			for _, job := range pending {
+				m.recordGroup(ctx, job.msg.Chat.ID, job.msg.ID, "Espera do /role interrompida", "Serviço encerrado antes da próxima tentativa.")
+			}
 			return
 		case msg = <-m.roles:
-			if _, waiting := pending[msg.Chat.ID]; waiting {
+			if job, waiting := pending[msg.Chat.ID]; waiting {
+				m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Pedido /role agrupado", fmt.Sprintf("Aguardando a mesma consulta da mensagem %d.", job.msg.ID))
 				continue
 			}
 		case <-ready:
 			msg = next.msg
 			delete(pending, msg.Chat.ID)
 			lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_, err := m.store.settings(lookup, msg.Chat.ID)
+			group, err := m.store.settings(lookup, msg.Chat.ID)
 			cancel()
 			if err != nil {
+				m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao retomar /role", "Não foi possível carregar o grupo.")
 				continue
 			}
+			m.record(ctx, group, msg.ID, "Consulta /role retomada", "Fim da espera. Verificando a disponibilidade da cota.")
 		}
 		now := time.Now()
 		for id, r := range cache {
@@ -77,7 +86,7 @@ func (m moderator) processRoles(ctx context.Context) {
 				delete(cache, id)
 			}
 		}
-		result := m.todayRole(ctx, msg.Chat, cache, now)
+		result := m.todayRole(ctx, msg, cache, now)
 		if !result.retryAt.IsZero() {
 			pending[msg.Chat.ID] = waitingRole{msg, result.retryAt}
 			continue
@@ -89,24 +98,33 @@ func (m moderator) processRoles(ctx context.Context) {
 		params.Set("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, msg.ID))
 		params.Set("parse_mode", "HTML")
 		params.Set("link_preview_options", `{"is_disabled":true}`)
-		if err := m.sendMessage(ctx, params, result.text); err != nil && ctx.Err() == nil {
-			log.Printf("grupo=%d falha ao enviar agenda", msg.Chat.ID)
+		posted, err := m.postMessage(ctx, params, result.text)
+		if err != nil {
+			m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao responder /role", err.Error())
+		} else {
+			m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Resposta /role enviada", fmt.Sprintf("Mensagem %d.", posted))
 		}
 	}
 }
 
-func (m moderator) todayRole(ctx context.Context, chat telegramChat, cache map[int64]roleResult, now time.Time) roleResult {
+func (m moderator) todayRole(ctx context.Context, msg telegramMessage, cache map[int64]roleResult, now time.Time) roleResult {
+	chat := msg.Chat
+	audit := func(kind, detail string) { m.recordGroup(ctx, chat.ID, msg.ID, kind, detail) }
 	var info struct{ Title, Username, Description string }
 	if err := m.telegram.get(ctx, m.client, m.token, "getChat", chatParams(chat.ID), &info); err != nil {
+		audit("Falha ao consultar grupo para /role", "Usando os dados da mensagem.")
 		info.Username = chat.Username
 		info.Title = chat.Title
 	}
 	place, ok := groupCity(info.Username, info.Title, info.Description)
 	if !ok {
+		audit("Localização indefinida para /role", "Cidade e UF ausentes ou ambíguas.")
 		return roleResult{text: noRole + " Não consegui identificar a cidade e o estado pelo nome ou pela descrição do grupo."}
 	}
 	day := place.date(now)
+	location := place.name + "/" + place.uf + " · " + day
 	if cached := cache[chat.ID]; cached.place == place && cached.day == day && now.Before(cached.expires) {
+		audit("Agenda /role recuperada do cache", location)
 		return cached
 	}
 	date, _ := time.Parse(time.DateOnly, day)
@@ -119,22 +137,33 @@ func (m moderator) todayRole(ctx context.Context, chat telegramChat, cache map[i
 	client := *m.client
 	client.Timeout = 35 * time.Second
 	m.client = &client
+	audit("Consulta /role iniciada", location+" e dia seguinte.")
+	m.auditGeminiRetry = func(err error, delay time.Duration) {
+		audit("Nova tentativa de consulta /role", fmt.Sprintf("%s · espera de %s.", err, delay))
+	}
 	resp, err := m.requestGemini(search, payload, nil)
 	if err != nil {
 		if errors.Is(err, errGeminiBudgetExhausted) || errors.Is(err, errGeminiPaused) {
 			if wait, lookupErr := m.geminiWait(ctx); lookupErr == nil {
-				log.Printf("grupo=%d /role aguardando cota Gemini por %s", chat.ID, wait.Round(time.Second))
-				return roleResult{retryAt: time.Now().Add(max(wait, 100*time.Millisecond))}
+				retry := time.Now().Add(max(wait, 100*time.Millisecond))
+				reason := "Intervalo ou cota de consultas do Gemini"
+				if errors.Is(err, errGeminiPaused) {
+					reason = "Limite do Gemini (HTTP 429)"
+				}
+				audit("Aguardando cota para /role", fmt.Sprintf("%s · %s · espera de %s, nova tentativa em %s.", location, reason, wait.Round(time.Millisecond), retry.UTC().Format("02/01/2006 15:04:05 UTC")))
+				return roleResult{retryAt: retry}
 			}
 		}
-		log.Printf("grupo=%d /role falha na consulta: %v", chat.ID, err)
+		audit("Falha na consulta /role", err.Error())
 		return roleResult{text: unavailableRole}
 	}
 	defer resp.Body.Close()
 	text, ok := readRole(resp.Body, place, day)
 	if !ok {
+		audit("Falha na consulta /role", "Resposta inválida ou interrompida pelo Gemini.")
 		return roleResult{text: unavailableRole}
 	}
+	audit("Consulta /role concluída", fmt.Sprintf("%s · %d atrações com fonte.", location, strings.Count(text, "<a href=")))
 	return roleResult{place: place, day: day, text: text, expires: now.Add(30 * time.Minute)}
 }
 

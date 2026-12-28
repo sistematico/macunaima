@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -381,6 +382,10 @@ func (d dashboard) showGroup(w http.ResponseWriter, r *http.Request, settings *g
 		settings.SpamPunishment = readPunishment(r.PostForm, "spam", group.SpamPunishment)
 		settings.NudityPunishment = readPunishment(r.PostForm, "nudity", group.NudityPunishment)
 		settings.Captcha, view.Error = readCaptchaSettings(r.PostForm, group.Captcha)
+		settings.Rules = group.Rules
+		if r.PostForm.Has("rules") {
+			settings.Rules = strings.TrimSpace(strings.ReplaceAll(r.PostForm.Get("rules"), "\r\n", "\n"))
+		}
 		var welcomeError string
 		settings.Welcome, welcomeError = readWelcome(r.PostForm, group.Welcome)
 		if view.Error == "" {
@@ -516,6 +521,9 @@ func (d dashboard) validateGroupSettings(ctx context.Context, group dashboardGro
 }
 
 func (d dashboard) validateSettings(ctx context.Context, settings *groupSettings, input string, previousChannel int64) string {
+	if !utf8.ValidString(settings.Rules) || strings.ContainsRune(settings.Rules, 0) || len(utf16.Encode([]rune(settings.Rules))) > 4096 {
+		return "Use texto válido de até 4.096 caracteres nas regras do grupo."
+	}
 	if settings.WarningLimit < 1 || settings.WarningLimit > 10 {
 		return "O limite de avisos deve ficar entre 1 e 10."
 	}
@@ -655,11 +663,14 @@ func (d dashboard) sendGroupMessage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Escreva uma mensagem de até 4.096 caracteres.", http.StatusUnprocessableEntity)
 		return
 	}
-	bot := moderator{client: d.client, token: d.token, telegram: d.telegram}
-	if err := bot.sendMessage(r.Context(), chatParams(group.ID), text); err != nil {
+	bot := moderator{store: d.store, client: d.client, token: d.token, telegram: d.telegram}
+	posted, err := bot.postMessage(r.Context(), chatParams(group.ID), text)
+	if err != nil {
+		bot.record(r.Context(), group, 0, "Falha ao enviar mensagem pelo painel", err.Error())
 		http.Error(w, "Não foi possível confirmar o envio. Confira o grupo antes de tentar novamente.", http.StatusBadGateway)
 		return
 	}
+	bot.record(r.Context(), group, posted, "Mensagem enviada pelo painel", "Publicação confirmada pelo Telegram.")
 	if r.Header.Get("Accept") == "application/json" {
 		w.WriteHeader(http.StatusNoContent)
 		return

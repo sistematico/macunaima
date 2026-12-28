@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -51,11 +50,11 @@ func (m moderator) sendMediaDebug(parent context.Context, groupID, messageID int
 	body := fmt.Sprintf("Debug de mídia\nGrupo: %d\nMensagem: %d\nMídia: %s\nTempo de análise: %d ms\nResultado: %s",
 		groupID, messageID, mediaType, elapsed.Milliseconds(), result)
 	delivered, total, err := m.notifyAdmins(ctx, groupID, body)
-	if err != nil && parent.Err() == nil {
-		log.Printf("grupo=%d mensagem=%d falha ao consultar administradores para debug de mídia: %v", groupID, messageID, err)
-	} else if delivered < total && parent.Err() == nil {
-		log.Printf("grupo=%d mensagem=%d debug de mídia entregue a %d de %d administradores", groupID, messageID, delivered, total)
+	if err != nil {
+		m.recordGroup(parent, groupID, messageID, "Falha ao consultar administradores para debug", err.Error())
+		return
 	}
+	m.recordGroup(parent, groupID, messageID, "Debug de mídia", fmt.Sprintf("Entregue a %d de %d administradores. %s", delivered, total, result))
 }
 
 func (message telegramMessage) media() (*telegramFile, string) {

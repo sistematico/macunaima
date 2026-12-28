@@ -23,7 +23,7 @@ func TestDashboardHelp(t *testing.T) {
 		t.Fatalf("ajuda: HTTP %d", response.Code)
 	}
 	body := response.Body.String()
-	for _, want := range []string{`href="/painel/help" aria-current="page"`, `href="/painel/#grupos"`, "/role@macunaimabot", "/config", "/ban", "/reportar", "/report<", "/del", "/apagar", "/captcha", "/ping", "/start cfg_", "/cancelar"} {
+	for _, want := range []string{`href="/painel/help" aria-current="page"`, `href="/painel/#grupos"`, "/role@macunaimabot", "/regras", "/config", "/ban", "/reportar", "/report<", "/del", "/apagar", "/captcha", "/ping", "/start cfg_", "/cancelar"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("ajuda sem %q", want)
 		}

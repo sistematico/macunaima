@@ -194,6 +194,7 @@ SELECT id, title, spam_enabled, nudity_enabled, warning_limit,
             THEN username ELSE id::text END AS group_key
 FROM macunaima_groups;
 
+ALTER TABLE macunaima_groups ADD COLUMN IF NOT EXISTS rules text NOT NULL DEFAULT '' CHECK (char_length(rules) <= 4096);
 ALTER TABLE macunaima_groups ADD COLUMN IF NOT EXISTS welcome jsonb NOT NULL DEFAULT '{}';
 
 CREATE TABLE IF NOT EXISTS macunaima_welcome_deletions (

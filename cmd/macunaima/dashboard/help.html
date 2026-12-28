@@ -8,6 +8,13 @@
   <p>Envie uma mensagem nova em um <a href="{{.BasePath}}/#grupos">grupo cadastrado</a>, mesmo com os filtros desligados. Se houver vários bots, use <code>/role@{{if .BotName}}{{.BotName}}{{else}}NomeDoBot{{end}}</code> para direcionar o comando.</p>
 
   <section class="card">
+    <h2>Regras do grupo</h2>
+    <p>Envie <code>/regras</code> no grupo para consultar as regras. Todos podem ler o texto. Se ainda não houver regras, o bot avisa.</p>
+    <p>No painel, abra <a href="{{.BasePath}}/#grupos">Grupos</a>, escolha as preferências do grupo e abra <strong>Regras do grupo</strong>. Escreva até 4.096 caracteres em texto simples e clique em <strong>Salvar preferências</strong>. Para remover as regras, limpe o campo e salve.</p>
+    <p>No Telegram, administradores podem enviar <code>/config</code> no grupo e escolher <strong>Regras do grupo → Editar regras</strong> no privado. Responda com o texto completo ou use <code>/cancelar</code>. Para excluir, toque em <strong>Remover regras</strong> e confirme.</p>
+  </section>
+
+  <section class="card">
     <h2>Agenda de hoje e amanhã</h2>
     <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot busca até oito atrações para os dois dias, separadas por data local em portais regionais e agendas oficiais. Confira o horário e o local no link de cada fonte.</p>
     <p>Na cidade do grupo, a busca inclui shows, festas, feiras, teatro, stand-up e outros eventos abertos ao público. Filmes em cartaz e aparições públicas de celebridades também podem incluir cidades da mesma região geográfica imediata do IBGE.</p>
@@ -22,6 +29,12 @@
       <p>Se o limite de consultas for atingido, o bot espera a liberação da cota e tenta novamente. Não é preciso repetir o comando. Pedidos pendentes do mesmo grupo recebem uma única resposta. Se o bot reiniciar durante a espera, envie <code>/role</code> de novo.</p>
       {{if not .SpamReady}}<p>Esta instalação está sem a chave <code>GEMINI_API_KEY</code>, necessária para a consulta.</p>{{end}}
     </details>
+  </section>
+
+  <section class="card">
+    <h2>Como acompanhar as ações do bot</h2>
+    <p>Abra <strong>Logs do grupo</strong> nas preferências ou consulte os <a href="{{.BasePath}}/logs">logs globais</a>. Cada evento indica o estado da publicação no canal de logs do grupo.</p>
+    <p>Para acompanhar um <code>/role</code>, procure o número da mensagem do comando. Se a cota acabar, o registro de espera mostra a duração e o horário previsto da próxima tentativa em UTC. A retomada, o resultado e a entrega da resposta aparecem em registros separados.</p>
   </section>
 
   <section class="card">

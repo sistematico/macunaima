@@ -30,7 +30,10 @@ func (m moderator) configLink(ctx context.Context, msg *telegramMessage) {
 	link := fmt.Sprintf("https://t.me/%s?start=cfg_%d", m.bot.Username, msg.Chat.ID)
 	params.Set("reply_markup", configKeyboard{[][]configButton{{{Text: "⚙️ Abrir configurações", URL: link}}}}.markup())
 	if m.sendMessage(ctx, params, "🛡 Macunaíma · Somente administradores podem configurar este grupo. Toque abaixo e depois em Iniciar no privado.") != nil {
+		m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Falha ao enviar link /config", "")
 		m.reply(ctx, msg, "Não consegui abrir o menu. Tente /config novamente.")
+	} else {
+		m.recordGroup(ctx, msg.Chat.ID, msg.ID, "Link /config enviado", "Menu de administração no privado.")
 	}
 }
 
@@ -100,6 +103,33 @@ func buildConfigMenu(g *dashboardGroup, page string) configMenu {
 		row(nav(mark(g.SpamEnabled)+"Anti-spam", "spam"), nav(mark(g.NudityEnabled)+"Nudez", "nudity"))
 		row(nav(mark(g.CaptchaEnabled)+"Captcha de boas-vindas", "captcha"))
 		row(nav("⚠️ Avisos e avatares", "limits"), nav("📋 Logs", "logs"))
+		row(nav("📜 Regras do grupo", "rules"))
+	case "rules":
+		title = "📜 Regras do grupo"
+		detail = "Ainda não há regras. Qualquer membro poderá consultá-las com /regras."
+		if g.Rules != "" {
+			preview := []rune(g.Rules)
+			if len(preview) > 1500 {
+				preview = append(preview[:1500], '…')
+			}
+			detail = html.EscapeString(string(preview))
+		}
+		row(edit("✏️ Editar regras", "Envie as regras em uma única mensagem de texto simples, com até 4.096 caracteres. O texto substituirá as regras atuais.", func(s string) string {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return "Envie um texto para as regras ou use o botão de remoção."
+			}
+			g.Rules = s
+			return ""
+		}))
+		if g.Rules != "" {
+			row(nav("🗑 Remover regras", "clearRules"))
+		}
+	case "clearRules":
+		title = "Remover regras?"
+		detail = "O grupo ficará sem regras cadastradas."
+		back = "rules"
+		row(button("Confirmar remoção", configAction{page: "rules", apply: func(string) string { g.Rules = ""; return "" }}))
 	case "limits":
 		title = "⚠️ Avisos e avatares"
 		detail = "O limite de avisos é compartilhado pelos filtros. Use 0 para desligar a análise de avatares."
@@ -258,17 +288,20 @@ func (m moderator) configMessage(ctx context.Context, msg *telegramMessage) {
 	if !ok {
 		return
 	}
+	origin := configOrigin(pending.data)
 	if msg.Text == "/cancelar" {
+		m.recordGroup(ctx, origin, 0, "Edição cancelada", "Comando /cancelar no privado.")
 		delete(m.configInputs, user)
-		m.reply(ctx, msg, "Edição cancelada.")
+		m.replyForGroup(ctx, msg, origin, "/cancelar", "Edição cancelada.")
 		return
 	}
 	if msg.ReplyTo == nil || msg.ReplyTo.ID != pending.messageID {
 		return
 	}
 	if time.Now().After(pending.expires) {
+		m.recordGroup(ctx, origin, 0, "Edição expirada", "Prazo de 10 minutos encerrado.")
 		delete(m.configInputs, user)
-		m.reply(ctx, msg, "A edição expirou. Toque no botão novamente.")
+		m.replyForGroup(ctx, msg, origin, "/config", "A edição expirou. Toque no botão novamente.")
 		return
 	}
 	m.configAction(ctx, user, pending.data, 0, strings.TrimSpace(msg.Text), true)
@@ -276,28 +309,42 @@ func (m moderator) configMessage(ctx context.Context, msg *telegramMessage) {
 
 func (m moderator) configCallback(ctx context.Context, q telegramCallback) {
 	if q.Message == nil || q.Message.Chat.Type != "private" || q.Message.Chat.ID != q.From.ID || q.From.ID <= 0 || q.From.IsBot || q.Message.ID <= 0 {
-		m.replyCaptcha(ctx, q.ID, "Abra /config no grupo.")
+		m.answerButton(ctx, q, "Abra /config no grupo.")
 		return
 	}
-	m.replyCaptcha(ctx, q.ID, "")
+	m.answerButton(ctx, q, "")
 	delete(m.configInputs, q.From.ID)
 	m.configAction(ctx, q.From.ID, q.Data, q.Message.ID, "", false)
 }
 
-func (m moderator) configAction(ctx context.Context, user int64, data string, messageID int64, input string, reply bool) {
+func configOrigin(data string) int64 {
 	parts := strings.Split(data, ":")
 	if len(parts) != 5 || parts[0] != "cfg" {
-		return
+		return 0
 	}
 	id, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || id >= 0 {
+		return 0
+	}
+	return id
+}
+
+func (m moderator) configAction(ctx context.Context, user int64, data string, messageID int64, input string, reply bool) {
+	id := configOrigin(data)
+	if id == 0 {
 		return
 	}
 	m.runConfig(ctx, user, id, data, messageID, input, reply)
 }
 
 func (m moderator) runConfig(ctx context.Context, user, id int64, data string, messageID int64, input string, reply bool) {
-	notify := func(text string) { _ = m.sendMessage(ctx, chatParams(user), text) }
+	notify := func(text string) {
+		kind := "Aviso de configuração enviado no privado"
+		if m.sendMessage(ctx, chatParams(user), text) != nil {
+			kind = "Falha ao enviar aviso de configuração"
+		}
+		m.recordGroup(ctx, id, 0, kind, "Não foi possível concluir a operação solicitada.")
+	}
 	member, err := m.chatMember(ctx, id, user)
 	if err != nil || !member.isAdmin() {
 		notify("Não consegui confirmar que você administra este grupo.")
@@ -326,6 +373,7 @@ func (m moderator) runConfig(ctx context.Context, user, id int64, data string, m
 					notify("Não consegui iniciar a edição. Tente novamente.")
 					return
 				}
+				m.record(ctx, group, 0, "Edição solicitada no privado", "Aguardando resposta por até 10 minutos.")
 				m.configInputs[user] = configInput{data, promptID, time.Now().Add(10 * time.Minute)}
 				return
 			}
@@ -371,11 +419,15 @@ func (m moderator) runConfig(ctx context.Context, user, id int64, data string, m
 		params.Set("text", menu.text)
 		var result json.RawMessage
 		if m.telegram.post(ctx, m.client, m.token, "editMessageText", params, &result) == nil {
+			m.record(ctx, group, 0, "Menu de configuração atualizado", "Conversa privada.")
 			return
 		}
+		m.record(ctx, group, 0, "Falha ao atualizar menu", "Tentando enviar uma nova mensagem.")
 		params.Del("message_id")
 	}
 	if m.sendMessage(ctx, params, menu.text) != nil {
 		notify("Não consegui mostrar o menu. Reabra com /config no grupo.")
+	} else {
+		m.record(ctx, group, 0, "Menu de configuração enviado", "Conversa privada.")
 	}
 }

@@ -49,7 +49,10 @@ func (m moderator) processAvatars(ctx context.Context) {
 	}
 }
 
+var errNoAvatar = errors.New("sem foto de perfil disponível")
+
 func (m moderator) checkAvatar(parent context.Context, job avatarJob) {
+	detail := fmt.Sprintf("Usuário %d", job.userID)
 	// Aguarde o intervalo normal entre chamadas sem bloquear o polling.
 	var delay float64
 	err := m.store.db.QueryRow(parent, `
@@ -60,28 +63,45 @@ func (m moderator) checkAvatar(parent context.Context, job avatarJob) {
  AND (g.avatar_day IS DISTINCT FROM today OR cardinality(g.avatar_photos)<g.avatar_limit)
  AND (q.quota_day<>today OR q.requests<$2)`, job.groupID, m.geminiQuota.requestsPerDay).Scan(&delay)
 	if err != nil || delay > m.geminiQuota.requestInterval.Seconds() {
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			m.recordGroup(parent, job.groupID, 0, "Falha ao consultar cota de avatar", detail)
+		} else {
+			m.recordGroup(parent, job.groupID, 0, "Análise de avatar ignorada", detail+" · filtro desativado ou cota indisponível.")
+		}
 		return
 	}
-	pause(parent, time.Duration(delay*float64(time.Second)))
+	if delay > 0 {
+		wait := time.Duration(delay * float64(time.Second))
+		m.recordGroup(parent, job.groupID, 0, "Análise de avatar aguardando cota", detail+" · espera de "+wait.Round(time.Millisecond).String())
+		pause(parent, wait)
+	}
+	if parent.Err() != nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	group, err := m.store.settings(ctx, job.groupID)
 	if err != nil || group.AvatarLimit == 0 {
+		m.recordGroup(parent, job.groupID, 0, "Análise de avatar cancelada", detail+" · grupo indisponível ou filtro desativado.")
 		return
 	}
 	member, err := m.chatMember(ctx, group.ID, job.userID)
 	if err != nil || !(member.Status == "member" || member.Status == "restricted" && member.IsMember) {
+		m.record(parent, group, 0, "Análise de avatar ignorada", detail+" · membro isento, ausente ou não confirmado.")
 		return
 	}
 	flagged, err := m.analyzeAvatar(ctx, job)
-	detail := fmt.Sprintf("Usuário %d", job.userID)
 	switch {
+	case errors.Is(err, errNoAvatar):
+		m.record(parent, group, 0, "Análise de avatar ignorada", detail+" · sem foto disponível.")
 	case errors.Is(err, errGeminiBudgetExhausted):
-		return
+		m.record(parent, group, 0, "Análise de avatar ignorada", detail+" · foto repetida ou cota indisponível.")
 	case err != nil:
 		m.record(parent, group, 0, "Falha na análise de avatar", detail+": "+err.Error())
 	case flagged:
 		m.record(parent, group, 0, "Avatar suspeito", detail+". Possível nudez ou conteúdo sexual explícito. Revise a foto de perfil.")
+	default:
+		m.record(parent, group, 0, "Análise de avatar concluída", detail+" · nenhuma suspeita.")
 	}
 }
 
@@ -97,7 +117,7 @@ func (m moderator) analyzeAvatar(ctx context.Context, job avatarJob) (bool, erro
 		return false, errors.New("falha ao consultar a foto de perfil")
 	}
 	if len(profile.Photos) == 0 || len(profile.Photos[0]) == 0 {
-		return false, nil
+		return false, errNoAvatar
 	}
 	sizes := profile.Photos[0]
 	photo := sizes[len(sizes)-1]

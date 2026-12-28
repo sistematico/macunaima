@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"html"
-	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ func parseCommand(text, botName string) (command, reason string) {
 	switch name {
 	case "/ban", "/captcha", "/del", "/apagar":
 		return name, reason
-	case "/report", "/reportar", "/ping", "/config", "/role":
+	case "/report", "/reportar", "/ping", "/config", "/role", "/regras":
 		if reason == "" {
 			return name, ""
 		}
@@ -37,61 +36,71 @@ func (m moderator) handleCommand(ctx context.Context, group dashboardGroup, mess
 		return false
 	}
 
+	denied := func() bool {
+		m.recordGroup(ctx, group.ID, message.ID, "Comando não autorizado", command+" · Não foi possível confirmar a permissão necessária.")
+		return false
+	}
 	var admin bool
 	switch {
 	case message.SenderChat != nil:
 		// Administradores anônimos publicam em nome do próprio grupo.
 		if message.SenderChat.ID != group.ID {
-			return false
+			return denied()
 		}
 		admin = true
 	case message.From == nil || message.From.ID <= 0 || message.From.IsBot:
-		return false
+		return denied()
 	default:
 		member, err := m.chatMember(ctx, group.ID, message.From.ID)
 		if err != nil {
-			return false
+			return denied()
 		}
 		switch member.Status {
 		case "creator", "administrator":
 			admin = true
 		case "member", "restricted":
 		default:
-			return false
+			return denied()
 		}
 	}
 
 	switch command {
 	case "/ban":
 		if !admin {
-			return false
+			return denied()
 		}
 		m.banCommand(ctx, group, message, reason)
 	case "/report", "/reportar":
 		if admin {
-			return false
+			return denied()
 		}
 		m.reportCommand(ctx, group, message)
 	case "/config":
 		if !admin {
-			return false
+			return denied()
 		}
 		m.configLink(ctx, message)
+	case "/regras":
+		text := group.Rules
+		if text == "" {
+			text = "Este grupo ainda não tem regras cadastradas. Um administrador pode defini-las em /config ou no painel."
+		}
+		m.reply(ctx, message, text)
 	case "/role":
 		m.roleCommand(ctx, message)
 	case "/ping":
 		if !admin {
-			return false
+			return denied()
 		}
 		m.reply(ctx, message, fmt.Sprintf("pong · %d ms", time.Since(started).Milliseconds()))
 	case "/del", "/apagar":
 		if !admin {
-			return false
+			return denied()
 		}
 		m.deleteCommand(ctx, group, message, command, reason)
 	case "/captcha":
 		if !admin {
-			return false
+			return denied()
 		}
 		m.captchaCommand(ctx, group, message, reason)
 	}
@@ -150,6 +159,8 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		m.record(ctx, group, message.ID, "Falha ao remover o comando /ban", err.Error())
 		if err := m.sendMessage(ctx, params, "O banimento foi confirmado, mas não consegui apagar o comando /ban. Confira se o bot tem permissão para apagar mensagens."); err != nil {
 			m.record(ctx, group, message.ID, "Falha ao avisar sobre o comando /ban", err.Error())
+		} else {
+			m.record(ctx, group, message.ID, "Aviso de falha do /ban enviado", "")
 		}
 	} else {
 		m.recordAction(ctx, group, message, "Comando /ban removido", fmt.Sprintf("Mensagem original %d.", target.ID))
@@ -158,6 +169,8 @@ func (m moderator) banCommand(ctx context.Context, group dashboardGroup, message
 		params.Set("parse_mode", "HTML")
 		if err := m.sendMessage(ctx, params, banNotice(*target.From, reason)); err != nil {
 			m.record(ctx, group, target.ID, "Falha ao enviar o aviso de banimento", err.Error())
+		} else {
+			m.record(ctx, group, message.ID, "Aviso de banimento enviado", "")
 		}
 	}
 }
@@ -219,6 +232,8 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 	m.recordAction(ctx, group, target, "Mensagem apagada por administrador", detail)
 	if err := m.deleteTelegramMessage(ctx, group.ID, message.ID); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao remover o comando "+command, err.Error())
+	} else {
+		m.record(ctx, group, message.ID, "Comando de remoção apagado", "")
 	}
 	if note == "" {
 		return
@@ -240,6 +255,8 @@ func (m moderator) deleteCommand(ctx context.Context, group dashboardGroup, mess
 	body := fmt.Sprintf("%s, sua mensagem foi apagada por um administrador.\n\n%s", recipient, html.EscapeString(note))
 	if err := m.sendMessage(ctx, params, body); err != nil {
 		m.record(ctx, group, message.ID, "Falha ao enviar o aviso do comando "+command, err.Error())
+	} else {
+		m.record(ctx, group, message.ID, "Aviso de remoção enviado", "")
 	}
 }
 
@@ -264,7 +281,7 @@ func (m moderator) captchaCommand(ctx context.Context, group dashboardGroup, mes
 	}
 	detail := fmt.Sprintf("Prazo do captcha: %s (/captcha, %s).", captchaMinutes(minutes), author)
 	if err := m.store.setCaptchaTimeout(ctx, group.ID, minutes, detail); err != nil {
-		log.Printf("grupo=%d falha ao alterar o prazo do captcha", group.ID)
+		m.record(ctx, group, message.ID, "Falha ao alterar prazo do captcha", "Preferências não salvas.")
 		m.reply(ctx, message, "Não consegui salvar o novo prazo. Tente novamente.")
 		return
 	}
@@ -305,9 +322,26 @@ func (m moderator) reportCommand(ctx context.Context, group dashboardGroup, mess
 }
 
 func (m moderator) reply(ctx context.Context, message *telegramMessage, text string) {
+	command, _ := parseCommand(message.Text, m.bot.Username)
+	m.replyForGroup(ctx, message, message.Chat.ID, command, text)
+}
+
+func (m moderator) replyForGroup(ctx context.Context, message *telegramMessage, groupID int64, command, text string) {
 	params := chatParams(message.Chat.ID)
 	params.Set("reply_parameters", fmt.Sprintf(`{"message_id":%d,"allow_sending_without_reply":true}`, message.ID))
-	if err := m.sendMessage(ctx, params, text); err != nil && ctx.Err() == nil {
-		log.Printf("grupo=%d mensagem=%d falha ao responder ao comando: %v", message.Chat.ID, message.ID, err)
+	id, err := m.postMessage(ctx, params, text)
+	originID := message.ID
+	if groupID != message.Chat.ID {
+		originID = 0
 	}
+	if err != nil {
+		m.recordGroup(ctx, groupID, originID, "Falha ao responder ao comando", command+" · "+err.Error())
+		return
+	}
+	if command == "/regras" {
+		text = fmt.Sprintf("Mensagem %d · consulta às regras do grupo.", id)
+	} else if groupID == message.Chat.ID {
+		text = fmt.Sprintf("Mensagem %d · %s", id, text)
+	}
+	m.recordGroup(ctx, groupID, originID, "Resposta enviada "+command, text)
 }

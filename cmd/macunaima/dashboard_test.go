@@ -311,10 +311,10 @@ func TestDashboardGroupIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := map[int64]string{42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
+	expected := map[int64]string{88: "Mensagem enviada pelo painel", 42: "Mensagem removida", 43: "Mensagem isenta", 44: "Falha ao verificar o autor"}
 	for _, event := range events {
 		expectedChannel := int64(-303)
-		if event.Kind == "registered" {
+		if event.Kind == "registered" || event.Kind == "Mensagem enviada pelo painel" {
 			expectedChannel = defaultLogChannelID
 		}
 		if event.ChannelID != expectedChannel || event.Delivered {
