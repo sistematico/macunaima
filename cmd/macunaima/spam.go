@@ -138,6 +138,18 @@ func (m moderator) classify(ctx context.Context, instruction string, part any, f
 		return false, err
 	}
 	defer resp.Body.Close()
+	result, err := geminiText(resp.Body)
+	if err != nil {
+		return false, err
+	}
+	var verdict map[string]*bool
+	if err := json.Unmarshal([]byte(result), &verdict); err != nil || verdict[field] == nil {
+		return false, errors.New("a API Gemini não retornou um veredito válido")
+	}
+	return *verdict[field], nil
+}
+
+func geminiText(data io.Reader) (string, error) {
 	var body struct {
 		Candidates []struct {
 			FinishReason string `json:"finishReason"`
@@ -149,11 +161,11 @@ func (m moderator) classify(ctx context.Context, instruction string, part any, f
 			} `json:"content"`
 		} `json:"candidates"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body); err != nil {
-		return false, errors.New("resposta inválida da API Gemini")
+	if err := json.NewDecoder(io.LimitReader(data, 64<<10)).Decode(&body); err != nil {
+		return "", errors.New("resposta inválida da API Gemini")
 	}
 	if len(body.Candidates) == 0 || body.Candidates[0].FinishReason != "STOP" {
-		return false, errors.New("a API Gemini bloqueou ou interrompeu a análise")
+		return "", errors.New("a API Gemini bloqueou ou interrompeu a análise")
 	}
 	var result strings.Builder
 	for _, item := range body.Candidates[0].Content.Parts {
@@ -161,11 +173,7 @@ func (m moderator) classify(ctx context.Context, instruction string, part any, f
 			result.WriteString(item.Text)
 		}
 	}
-	var verdict map[string]*bool
-	if err := json.Unmarshal([]byte(result.String()), &verdict); err != nil || verdict[field] == nil {
-		return false, errors.New("a API Gemini não retornou um veredito válido")
-	}
-	return *verdict[field], nil
+	return result.String(), nil
 }
 
 func (m moderator) requestGemini(ctx context.Context, payload []byte, request geminiRequest) (*http.Response, error) {

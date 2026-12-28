@@ -19,6 +19,17 @@ document.addEventListener("click", event => {
   field.dispatchEvent(new Event("input", {bubbles: true}));
 });
 
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-default-rules]");
+  if (!button) return;
+  const field = document.getElementById("group-rules");
+  const text = document.getElementById("default-rules").content.textContent;
+  if (field.value.trim() && field.value !== text && !confirm("Substituir o texto atual pela regra padrão?")) return;
+  field.value = text;
+  field.focus();
+  field.dispatchEvent(new Event("input", {bubbles: true}));
+});
+
 document.addEventListener("click", async event => {
   const button = event.target.closest(".welcome-tools button");
   if (!button || button.hasAttribute("data-emoji")) return;

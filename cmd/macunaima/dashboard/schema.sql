@@ -63,7 +63,17 @@ CREATE TABLE IF NOT EXISTS macunaima_gemini_quota (
 );
 
 ALTER TABLE macunaima_gemini_quota
-    ADD COLUMN IF NOT EXISTS role_after timestamptz NOT NULL DEFAULT '-infinity';
+    ADD COLUMN IF NOT EXISTS role_after timestamptz NOT NULL DEFAULT '-infinity',
+    ADD COLUMN IF NOT EXISTS role_requests integer NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS macunaima_role_agenda (
+    city text NOT NULL,
+    uf text NOT NULL,
+    day date NOT NULL,
+    events jsonb NOT NULL,
+    checked_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (city, uf)
+);
 
 INSERT INTO macunaima_gemini_quota DEFAULT VALUES ON CONFLICT DO NOTHING;
 

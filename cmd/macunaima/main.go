@@ -71,12 +71,17 @@ func run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		roleSources, err := readRoleSources(os.Getenv("ROLE_SOURCES"))
+		if err != nil {
+			return err
+		}
 		botCtx, stop := context.WithCancel(ctx)
 		service := moderator{
 			store: store, bot: bot, client: client, token: token, telegram: telegram,
 			geminiKey:       strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
 			ticketmasterKey: strings.TrimSpace(os.Getenv("TICKETMASTER_API_KEY")),
 			geminiQuota:     quota,
+			roleSources:     roleSources,
 			python:          strings.TrimSpace(os.Getenv("NUDITY_PYTHON")),
 		}
 		done := make(chan struct{})

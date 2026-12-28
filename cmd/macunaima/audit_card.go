@@ -10,7 +10,7 @@ func auditIcon(kind string) string {
 	switch kind {
 	case "Aguardando cota para /role", "Análise de spam aguardando cota", "Análise de avatar aguardando cota", "Aguardando continuação da mensagem":
 		return "🟨 ⏳"
-	case "Consulta /role retomada", "Consulta /role concluída", "Resposta /role enviada":
+	case "Consulta /role retomada", "Consulta /role concluída", "Portais da agenda recuperados do banco", "Resposta /role enviada":
 		return "🟩 🎭"
 	case "registered":
 		return "🟪 👥"

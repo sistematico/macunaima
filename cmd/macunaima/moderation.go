@@ -27,6 +27,7 @@ type moderator struct {
 	geminiKey        string
 	ticketmasterKey  string
 	geminiQuota      geminiQuota
+	roleSources      map[string][]string
 	auditGeminiRetry func(error, time.Duration)
 	python           string
 }

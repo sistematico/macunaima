@@ -15,14 +15,14 @@
   </section>
 
   <section class="card">
-    <h2>Agenda de hoje e amanhã</h2>
-    <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot mostra até oito atrações de hoje e amanhã, separadas por data local. Confira os horários na fonte.</p>
+    <h2>Agenda da semana</h2>
+    <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot mostra até oito atrações de hoje, amanhã e próximos dias, em uma janela de sete dias. Confira os horários na fonte.</p>
     {{if .Ticketmaster}}
     <p>Este painel usa a Ticketmaster. A agenda inclui apenas eventos do catálogo na cidade do grupo e não consome cota do Gemini.</p>
     {{else if .SpamReady}}
-    <p>A busca usa o Gemini com Pesquisa Google quando o filtro de spam ou de nudez está ativo. Para cinema e aparições públicas de celebridades, a busca também inclui municípios da mesma região geográfica imediata.</p>
+    <p>A agenda consulta a página da cidade na Sympla, sem gastar cota do Gemini. Nas cidades com portais cadastrados, o Gemini também extrai eventos de matérias recentes quando o filtro de spam ou de nudez está ativo.</p>
     {{else}}
-    <p>Sem chave de consulta, o bot oferece links de pesquisa para a cidade do grupo.</p>
+    <p>A agenda consulta a página da cidade na Sympla. Sem chave do Gemini, os portais locais ficam de fora.</p>
     {{end}}
     <details>
       <summary>Como o bot escolhe a cidade?</summary>
@@ -32,7 +32,7 @@
     <details>
       <summary>Por que a agenda não apareceu?</summary>
       <p>Se a cidade estiver identificada, mas a busca falhar ou não encontrar atrações confirmadas, o bot oferece links para pesquisar hoje e amanhã.</p>
-      <p>O bot pode repetir uma consulta ao Gemini uma vez se a espera por cota for de até 15 segundos. Quando a agenda recebe HTTP 429, a pausa do comando não bloqueia a moderação no painel.</p>
+      <p>O bot aguarda a cota do Gemini uma vez, por até 15 segundos. Em esperas maiores, responde com a Sympla. A leitura dos portais fica salva por até seis horas no mesmo dia e usa no máximo um décimo do orçamento diário.</p>
     </details>
   </section>
 

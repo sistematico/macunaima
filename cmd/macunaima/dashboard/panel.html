@@ -234,6 +234,18 @@
             {{template "markdown-tools" .}}
             <textarea id="group-rules" name="rules" rows="6" maxlength="4096" aria-describedby="rules-help" placeholder="1. Respeite os demais participantes.&#10;2. Evite anúncios sem autorização.">{{.Group.Rules}}</textarea>
             <div class="markdown-preview" aria-live="polite" hidden></div>
+            <div class="welcome-placeholders"><button type="button" data-default-rules>Preencher com regra padrão</button></div>
+            <template id="default-rules">**Regras do grupo**
+
+1. Respeite todos os participantes. Ofensas, assédio e discriminação não são permitidos.
+2. Não envie spam, correntes, golpes ou links suspeitos.
+3. Não faça propaganda nem divulgue outros grupos sem autorização dos administradores.
+4. Não publique conteúdo adulto, violento ou ilegal.
+5. Não compartilhe dados pessoais, seus ou de outras pessoas.
+6. Mantenha as conversas dentro do tema do grupo e evite mensagens repetidas.
+7. Siga as orientações dos administradores.
+
+O descumprimento das regras pode levar a aviso, silêncio ou banimento.</template>
             <small id="rules-help">Qualquer membro pode consultar este texto com /regras. Use até 4.096 caracteres. Para remover as regras, apague o texto e salve.</small>
           </div>
         </details>

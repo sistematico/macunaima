@@ -45,6 +45,11 @@ func geminiLimit(name string, fallback int) (int, error) {
 	return int(value), nil
 }
 
+// O /role usa no máximo um décimo do orçamento diário. O restante fica para a moderação.
+func (q geminiQuota) rolesPerDay() int {
+	return max(1, q.requestsPerDay/10)
+}
+
 var errGeminiDisabled = errors.New("Gemini desativado pelos filtros do grupo")
 
 type geminiRequest struct {
@@ -73,7 +78,7 @@ func (m moderator) reserveRequest(parent context.Context, request geminiRequest)
 	}
 	// Releia os filtros na mesma instrução que consome a cota, inclusive nas retentativas.
 	var enabled, reserved bool
-	err = query(ctx, quotaSQL, m.geminiQuota.requestInterval.Seconds(), m.geminiQuota.requestsPerDay, request.groupID, request.spamOnly, request.agenda).Scan(&enabled, &reserved)
+	err = query(ctx, quotaSQL, m.geminiQuota.requestInterval.Seconds(), m.geminiQuota.requestsPerDay, request.groupID, request.spamOnly, request.agenda, m.geminiQuota.rolesPerDay()).Scan(&enabled, &reserved)
 	if err != nil {
 		return errors.New("falha ao reservar uma requisição Gemini no PostgreSQL")
 	}
@@ -99,10 +104,12 @@ const quotaSQL = `
 			UPDATE macunaima_gemini_quota AS q
 			SET quota_day = today,
 			    requests = CASE WHEN q.quota_day = today THEN q.requests + 1 ELSE 1 END,
+			    role_requests = CASE WHEN q.quota_day = today THEN q.role_requests ELSE 0 END + $5::boolean::integer,
 			    next_request_at = now() + make_interval(secs => $1)
 			FROM quota_day
 			WHERE q.singleton AND q.next_request_at <= now() AND (NOT $5::boolean OR q.role_after <= now())
             AND (q.quota_day <> today OR q.requests < $2)
+			AND (NOT $5::boolean OR q.quota_day <> today OR q.role_requests < $6)
 			RETURNING 1
 		)
 		SELECT EXISTS (SELECT FROM eligible), EXISTS (SELECT FROM reserved)`
@@ -117,13 +124,14 @@ func geminiRetryAfter(retryAfter string) time.Duration {
 	return 0
 }
 
+// A cota do projeto é única. Um 429 pausa tudo, e a agenda espera mais para dar prioridade à moderação.
 func (m moderator) pauseGeminiRequests(parent context.Context, delay time.Duration, agenda bool) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 2*time.Second)
 	defer cancel()
 	_, err := m.store.db.Exec(ctx, `
 		UPDATE macunaima_gemini_quota
-		SET next_request_at = CASE WHEN $2 THEN next_request_at ELSE GREATEST(next_request_at, now() + make_interval(secs => $1)) END,
-		    role_after = CASE WHEN $2 THEN GREATEST(role_after, now() + make_interval(secs => $1)) ELSE role_after END
+		SET next_request_at = GREATEST(next_request_at, now() + make_interval(secs => $1)),
+		    role_after = CASE WHEN $2 THEN GREATEST(role_after, now() + GREATEST(make_interval(secs => $1), interval '1 hour')) ELSE role_after END
 		WHERE singleton`, delay.Seconds(), agenda)
 	if err != nil {
 		return errors.New("a API Gemini retornou HTTP 429 e houve falha ao gravar a pausa no PostgreSQL")
@@ -139,8 +147,8 @@ func (m moderator) roleWait(ctx context.Context) (time.Duration, error) {
 	err := m.store.db.QueryRow(ctx, `
  WITH quota_day AS (SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date AS today)
  SELECT extract(epoch FROM greatest(now(),next_request_at,role_after,
- CASE WHEN q.quota_day=today AND requests >= $1
+ CASE WHEN q.quota_day=today AND (requests >= $1 OR role_requests >= $2)
  THEN (today+1)::timestamp AT TIME ZONE 'America/Los_Angeles' END) - now())::float8
- FROM macunaima_gemini_quota q,quota_day WHERE singleton`, m.geminiQuota.requestsPerDay).Scan(&seconds)
+ FROM macunaima_gemini_quota q,quota_day WHERE singleton`, m.geminiQuota.requestsPerDay, m.geminiQuota.rolesPerDay()).Scan(&seconds)
 	return time.Duration(seconds * float64(time.Second)), err
 }

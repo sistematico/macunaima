@@ -136,10 +136,14 @@ func TestGeminiGroupFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	m := moderator{store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestsPerDay: 10}}
+	m := moderator{store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestsPerDay: 10},
+		roleSources: map[string][]string{"Campo Grande/MS": {"https://example.org/lazer"}}}
 	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/getChat") {
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":{"username":"campo_grande_ms"}}`))}, nil
+		}
+		if r.URL.Host == "www.sympla.com.br" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`<html></html>`))}, nil
 		}
 		if r.URL.Host != "generativelanguage.googleapis.com" {
 			t.Fatal("requisição inesperada")
@@ -148,8 +152,8 @@ func TestGeminiGroupFilters(t *testing.T) {
 		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
 	})}
 	m.checkAvatar(ctx, avatarJob{groupID: -1, userID: 42})
-	result := m.todayRole(ctx, telegramMessage{Chat: telegramChat{ID: -1}}, nil, time.Now())
-	if !result.retryAt.IsZero() || !strings.Contains(result.text, "desativadas") {
+	result := m.todayRole(ctx, telegramMessage{Chat: telegramChat{ID: -1}}, nil, time.Now(), false)
+	if !result.retryAt.IsZero() || !strings.Contains(result.text, noRole) {
 		t.Fatal(result)
 	}
 	for _, request := range []geminiRequest{{groupID: -1, photo: "foto"}, {groupID: -1, spamOnly: true}, {groupID: -3, spamOnly: true}, {groupID: -4}} {
