@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -42,10 +43,11 @@ func TestRoleAgenda(t *testing.T) {
 		day + " | Dourados/MS | Cinema distante | Sala | 14h",
 		day + " | Terenos/MS | Feira vizinha | Praça | 10h",
 		"2026-12-28 | Campo Grande/MS | Show amanhã | Praça | 18h",
+		"2026-12-29 | Campo Grande/MS | Fora do prazo | Praça | 18h",
 		day + " | Campo Grande/MS | Sem fonte | Praça | 21h",
 	}
 	var supports []any
-	for _, line := range lines[:5] {
+	for _, line := range lines[:6] {
 		supports = append(supports, map[string]any{"segment": map[string]string{"text": line}, "groundingChunkIndices": []int{-1, 9, 0}})
 	}
 	meta := map[string]any{"webSearchQueries": []string{"agenda"}, "groundingChunks": []any{map[string]any{"web": map[string]string{"uri": "https://example.org/agenda"}}}, "groundingSupports": supports}
@@ -59,7 +61,7 @@ func TestRoleAgenda(t *testing.T) {
 		return got
 	}
 	got := read()
-	if strings.Count(got, "Fonte") != 2 || !strings.Contains(got, "Teatro A &amp; B") || !strings.Contains(got, "Cinema Filme") {
+	if strings.Count(got, "Fonte") != 3 || !strings.Contains(got, "Amanhã · 28/12/2026") || !strings.Contains(got, "Show amanhã") || !strings.Contains(got, "Teatro A &amp; B") || !strings.Contains(got, "Cinema Filme") {
 		t.Fatal(got)
 	}
 	delete(meta, "groundingSupports")
@@ -83,8 +85,8 @@ func TestRoleByGroup(t *testing.T) {
 	now := time.Now()
 	c, _ := groupCity("campo_grande_ms", "", "")
 	cache := map[int64]roleResult{
-		-1: {c, c.date(now), "agenda A", now.Add(time.Minute)},
-		-2: {c, c.date(now), "agenda B", now.Add(time.Minute)},
+		-1: {place: c, day: c.date(now), text: "agenda A", expires: now.Add(time.Minute)},
+		-2: {place: c, day: c.date(now), text: "agenda B", expires: now.Add(time.Minute)},
 	}
 	for id, want := range map[int64]string{-1: "agenda A", -2: "agenda B", -3: noRole} {
 		msg := &telegramMessage{ID: 5, Chat: telegramChat{ID: id}, From: &telegramUser{ID: 8}, Text: "/role@macunaima"}
@@ -99,5 +101,78 @@ func TestRoleByGroup(t *testing.T) {
 		if !strings.HasPrefix(result.text, want) {
 			t.Fatal(result)
 		}
+	}
+}
+
+func TestRoleWaitsForQuota(t *testing.T) {
+	db := openDashboardTestDB(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m := moderator{roles: make(chan telegramMessage, 4), store: dashboardStore{db: db}, geminiKey: "test", geminiQuota: geminiQuota{requestInterval: time.Second, requestsPerDay: 10}}
+	msg := telegramMessage{ID: 17, Chat: telegramChat{ID: -1}}
+	if _, err := db.Exec(ctx, `INSERT INTO macunaima_groups(id,title) VALUES(-1,'Grupo')`); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan string, 2)
+	calls := 0
+	m.client = &http.Client{Transport: telegramTransportFunc(func(r *http.Request) (*http.Response, error) {
+		result := `{"ok":true,"result":{"username":"campo_grande_ms"}}`
+		switch {
+		case r.URL.Host == "generativelanguage.googleapis.com":
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"600"}}, Body: http.NoBody}, nil
+			}
+			result = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"NENHUM"}]}}]}`
+		case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			sent <- r.FormValue("text")
+			result = `{"ok":true,"result":{"message_id":99}}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(result))}, nil
+	})}
+	now := time.Now()
+	result := m.todayRole(ctx, msg.Chat, nil, now)
+	if result.retryAt.Sub(now) < 599*time.Second || result.text != "" {
+		t.Fatalf("pausa HTTP 429: %+v", result)
+	}
+	if _, err := db.Exec(ctx, `UPDATE macunaima_gemini_quota SET next_request_at=now()+interval '500 ms'`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); m.processRoles(ctx) }()
+	defer func() { cancel(); <-done }()
+	m.roleCommand(ctx, &msg)
+	m.roleCommand(ctx, &msg)
+	select {
+	case reply := <-sent:
+		t.Fatalf("resposta durante a pausa: %s", reply)
+	case <-time.After(150 * time.Millisecond):
+	}
+	select {
+	case reply := <-sent:
+		if reply != noRole {
+			t.Fatal(reply)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("pedido não retomado")
+	}
+	cancel()
+	<-done
+	if calls != 2 {
+		t.Fatalf("%d consultas", calls)
+	}
+	if _, err := db.Exec(t.Context(), `UPDATE macunaima_gemini_quota SET requests=10,next_request_at='-infinity'`); err != nil {
+		t.Fatal(err)
+	}
+	delay, err := m.geminiWait(t.Context())
+	if err != nil || delay <= 0 || delay > 25*time.Hour {
+		t.Fatalf("espera diária %s: %v", delay, err)
+	}
+}
+
+func TestRoleNewYear(t *testing.T) {
+	prompt := rolePrompt(city{name: "Curitiba", uf: "PR"}, time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC))
+	if !strings.Contains(prompt, "2026-12-31") || !strings.Contains(prompt, "2027-01-01") {
+		t.Fatal(prompt)
 	}
 }

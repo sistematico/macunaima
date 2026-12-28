@@ -1,0 +1,54 @@
+{{define "help"}}
+{{template "head" .}}
+<header class="detail-head">
+  <span class="detail-icon" aria-hidden="true"><span class="nav-icon help-icon">?</span></span>
+  <div><h1>Ajuda</h1><p>Comandos do Macunaíma no Telegram</p></div>
+</header>
+<div class="command-guide">
+  <p>Envie uma mensagem nova em um <a href="{{.BasePath}}/#grupos">grupo cadastrado</a>, mesmo com os filtros desligados. Se houver vários bots, use <code>/role@{{if .BotName}}{{.BotName}}{{else}}NomeDoBot{{end}}</code> para direcionar o comando.</p>
+
+  <section class="card">
+    <h2>Agenda de hoje e amanhã</h2>
+    <p>Qualquer membro ou administrador pode enviar <code>/role</code> sem argumentos. O bot busca até oito atrações para os dois dias, separadas por data local em portais regionais e agendas oficiais. Confira o horário e o local no link de cada fonte.</p>
+    <p>Na cidade do grupo, a busca inclui shows, festas, feiras, teatro, stand-up e outros eventos abertos ao público. Filmes em cartaz e aparições públicas de celebridades também podem incluir cidades da mesma região geográfica imediata do IBGE.</p>
+    <details>
+      <summary>Como o bot escolhe a cidade?</summary>
+      <p>O endereço do grupo no formato cidade_UF tem prioridade. Por exemplo, <code>@campo_grande_ms</code> indica Campo Grande/MS. O bot também consulta o nome e a descrição. Se houver cidades homônimas, inclua a UF, como em <strong>Bonito/MS</strong>.</p>
+      <p>O bot identifica a cidade localmente e envia ao Gemini a cidade, a UF e a data. Cada grupo pode reutilizar sua agenda por até 30 minutos no mesmo dia.</p>
+    </details>
+    <details>
+      <summary>Por que a agenda não apareceu?</summary>
+      <p>O bot avisa quando não identifica a cidade ou não encontra atrações com fonte para as datas pesquisadas. Se a consulta estiver indisponível, confira o acesso à Pesquisa Google no Gemini.</p>
+      <p>Se o limite de consultas for atingido, o bot espera a liberação da cota e tenta novamente. Não é preciso repetir o comando. Pedidos pendentes do mesmo grupo recebem uma única resposta. Se o bot reiniciar durante a espera, envie <code>/role</code> de novo.</p>
+      {{if not .SpamReady}}<p>Esta instalação está sem a chave <code>GEMINI_API_KEY</code>, necessária para a consulta.</p>{{end}}
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>Denúncias de membros</h2>
+    <p><code>/report</code> ou <code>/reportar</code> avisa os administradores no privado. Responda à mensagem suspeita para incluí-la na denúncia. Apenas membros sem cargo de administrador podem denunciar. Para receber os avisos, cada administrador precisa iniciar uma conversa com o bot.</p>
+  </section>
+
+  <section class="card">
+    <h2>Administração do grupo</h2>
+    <dl>
+      <dt><code>/del</code> ou <code>/apagar</code></dt>
+      <dd>Responda à mensagem para apagá-la em silêncio. Para publicar um aviso ao autor, use <code>/apagar Evite anúncios</code>. O bot precisa de permissão para apagar mensagens.</dd>
+      <dt><code>/ban</code></dt>
+      <dd>Responda à mensagem do membro para bani-lo permanentemente do supergrupo. O motivo é opcional e aparece no grupo quando informado, como em <code>/ban Spam recorrente</code>. O bot precisa de permissões para banir e apagar mensagens. Ele tenta apagar a mensagem mesmo se o banimento falhar.</dd>
+      <dt><code>/captcha</code></dt>
+      <dd>Consulte o estado e o prazo atual. Use <code>/captcha 10</code> para dar 10 minutos aos próximos participantes. O prazo aceita de 1 a 1.440 minutos. Para ativar ou desativar o captcha, use as preferências do grupo.</dd>
+      <dt><code>/ping</code></dt>
+      <dd>Confira se o bot responde. O retorno inclui <code>pong</code> e o tempo de processamento em milissegundos.</dd>
+    </dl>
+    <p>Administradores são isentos de banimentos e da remoção de suas mensagens por esses comandos.</p>
+  </section>
+
+  <section class="card">
+    <h2>Configuração no privado</h2>
+    <p>Como administrador, envie <code>/config</code> no grupo. Toque em <strong>Abrir configurações</strong> e depois em <strong>Iniciar</strong> no privado. O Telegram envia <code>/start cfg_&lt;ID do grupo&gt;</code> automaticamente para abrir as preferências do grupo correto.</p>
+    <p>Se o bot pedir um valor, responda à última solicitação em até 10 minutos. Envie <code>/cancelar</code> no privado para abandonar a edição pendente. As alterações já salvas permanecem.</p>
+  </section>
+</div>
+{{template "foot" .}}
+{{end}}

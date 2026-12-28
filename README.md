@@ -55,21 +55,39 @@ Na VPS `ate`, o Macunaíma usa o servidor local do Telegram em `127.0.0.1:8081` 
 
 ## Comandos no Telegram
 
-Use os comandos em grupos cadastrados no painel, mesmo com os filtros desligados. Em grupos com vários bots, use o sufixo `@NomeDoBot` para direcionar o comando ao Macunaíma.
+No painel, abra **Ajuda** (`/help`) para consultar os comandos e exemplos. No Telegram, envie uma mensagem nova no grupo cadastrado, mesmo com os filtros desligados. Para direcionar o comando a um bot específico, acrescente o nome de usuário dele, como em `/role@NomeDoBot`. Substitua `NomeDoBot` pelo nome real do bot.
+
+| Quem pode usar | Exemplo | Como usar |
+| --- | --- | --- |
+| Todos no grupo | `/role` | Envie sem argumentos para ver a agenda local de hoje e amanhã. |
+| Membros sem cargo de administrador | `/report` ou `/reportar` | Responda à mensagem suspeita para incluí-la na denúncia. |
+| Administradores | `/config` | Abra as preferências do grupo em conversa privada. |
+| Administradores | `/del` ou `/apagar Evite anúncios` | Responda à mensagem para apagá-la em silêncio ou com aviso. |
+| Administradores | `/ban Spam recorrente` | Responda à mensagem do membro para bani-lo do supergrupo. |
+| Administradores | `/captcha` ou `/captcha 10` | Consulte o estado ou defina o prazo em minutos. |
+| Administradores | `/ping` | Confira se o bot responde e veja o tempo de processamento. |
+
+### Configuração no privado
+
+Depois de enviar `/config` no grupo, toque em **Abrir configurações** e em **Iniciar**. O Telegram envia `/start cfg_<ID do grupo>` automaticamente para abrir o grupo correto. Se o bot solicitar um valor, responda à mensagem dele em até 10 minutos. Envie `/cancelar` no privado para abandonar a edição pendente. As alterações já salvas permanecem.
+
+### Permissões e comportamento no grupo
 
 - **`/config`**. Administradores abrem **⚙️ Abrir configurações** no grupo e tocam em **Iniciar** no privado. O menu permite ajustar anti-spam, links, nudez, depuração de mídias, punições, avisos, avatares, captcha (inclusive perguntas personalizadas) e canal de logs. Cada alteração é salva imediatamente no mesmo cadastro do painel. Para valores digitados, responda à solicitação em até 10 minutos ou use `/cancelar`. Só a última solicitação fica ativa. Para definir um canal próprio pelo bot, você também precisa administrá-lo.
 - **`/ban [motivo opcional]`**. Administradores podem responder a uma mensagem para banir permanentemente seu autor. O bot tenta apagar o post mesmo se o banimento falhar. Após confirmar o banimento, tenta apagar o comando. Se houver motivo, registra-o na auditoria e anuncia no grupo quem foi banido e por quê, sem identificar o administrador. O comando exige um supergrupo e permissões para o bot banir usuários e apagar mensagens. Administradores são isentos de banimento. [Banimento na API do Telegram](https://core.telegram.org/bots/api#banchatmember)
 - **`/report` ou `/reportar`**. Membros sem cargo de administrador podem avisar os administradores do grupo no privado. Responda à mensagem que deseja denunciar para incluí-la como referência. O bot confirma no grupo quantos administradores receberam o aviso. Para receber denúncias, cada administrador precisa iniciar uma conversa privada com o bot. [Limites de conversas privadas do Telegram](https://core.telegram.org/bots#how-are-bots-different-from-humans)
 - **`/del [mensagem opcional]` ou `/apagar [mensagem opcional]`**. Administradores podem responder a uma mensagem para apagá-la. O bot apaga a mensagem alvo e o comando. Sem texto, a remoção é silenciosa. Com texto, o bot publica no grupo um aviso que menciona o autor e repete o texto informado. A remoção, o conteúdo removido e o aviso ficam na auditoria do grupo. O bot precisa de permissão para apagar mensagens. Mensagens de administradores, inclusive anônimos, são isentas.
 - **`/captcha [minutos]`**. Administradores consultam o estado do captcha e o prazo atual ou definem um novo prazo para responder, de 1 a 1440 minutos (por exemplo, `/captcha 60`). O valor é o mesmo do painel, vale para os próximos desafios do grupo e fica registrado na auditoria.
-- **`/role` (rolê)**. Membros e administradores podem consultar a agenda de hoje no horário da cidade do grupo. O bot prioriza o endereço público no formato cidade_UF (por exemplo, `@campo_grande_ms` para Campo Grande/MS). Também procura o município e o estado no nome e na descrição. Em caso de homônimos, inclua a UF. Sem localização clara ou atrações com fonte, o bot avisa no grupo.
+- **`/role` (rolê)**. Membros e administradores podem consultar a agenda de hoje e amanhã no horário da cidade do grupo. O bot prioriza o endereço público no formato cidade_UF (por exemplo, `@campo_grande_ms` para Campo Grande/MS). Também procura o município e o estado no nome e na descrição. Em caso de homônimos, inclua a UF. Sem localização clara ou atrações com fonte, o bot avisa no grupo.
 - **`/ping`**. Administradores recebem `pong` com o tempo de processamento em milissegundos até o envio da resposta.
 
 ### Agenda regional
 
+Em um grupo chamado **Curitiba/PR**, envie `/role` para receber até oito opções em Curitiba e arredores, separadas entre hoje e amanhã. O comando usa a localização do grupo em que foi enviado.
+
 O `/role` busca em portais regionais e agendas oficiais shows, festas, feiras, peças, stand-up e outros eventos abertos ao público. Para filmes em cartaz e participações anunciadas de celebridades em eventos públicos, aceita também cidades da mesma região geográfica imediata do IBGE. Cada opção traz município e fonte. Confira a programação no link antes de sair.
 
-A identificação é local. O arquivo `cmd/macunaima/municipios.tsv` reúne sigla e nome da UF, município e código da região imediata da [API de Localidades do IBGE](https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado). A consulta envia ao Gemini apenas a cidade, a UF e a data junto com as instruções de pesquisa. Requer `GEMINI_API_KEY` com acesso à [Pesquisa Google no Gemini](https://ai.google.dev/gemini-api/docs/google-search) e compartilha o orçamento global de requisições com a moderação. O bot guarda a resposta em memória por até 30 minutos por grupo, município e dia. Se a consulta falhar, o bot avisa que a agenda está indisponível.
+A identificação é local. O arquivo `cmd/macunaima/municipios.tsv` reúne sigla e nome da UF, município e código da região imediata da [API de Localidades do IBGE](https://servicodados.ibge.gov.br/api/v1/localidades/municipios?view=nivelado). A consulta envia ao Gemini apenas a cidade, a UF e a data junto com as instruções de pesquisa. Requer `GEMINI_API_KEY` com acesso à [Pesquisa Google no Gemini](https://ai.google.dev/gemini-api/docs/google-search) e compartilha o orçamento global de requisições com a moderação. O bot guarda a resposta em memória por até 30 minutos por grupo, município e dia. Se a cota estiver esgotada ou a API responder com HTTP 429, o bot aguarda a liberação e tenta de novo automaticamente. Não é preciso repetir o comando. Pedidos pendentes do mesmo grupo compartilham uma resposta. Se a espera passar da meia-noite, a agenda usa as datas locais do momento da nova consulta. A fila fica em memória e se perde ao reiniciar o bot. Para outras falhas, o bot avisa que a agenda está indisponível.
 
 ## Moderação e auditoria
 

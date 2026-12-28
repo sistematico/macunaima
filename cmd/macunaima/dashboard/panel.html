@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{else if .WarningPage}}Avisos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
+  <title>{{if .HelpPage}}Ajuda · {{else if .LogsURL}}{{if .Group.ID}}Logs do grupo{{else}}Logs globais{{end}} · {{else if .BanPage}}Banimentos · {{else if .WarningPage}}Avisos · {{end}}{{if .Group.Title}}{{.Group.Title}} · {{end}}Macunaíma</title>
   <link rel="stylesheet" href="{{.BasePath}}/static/panel.css">
   <script src="{{.BasePath}}/static/htmx-4.0.2.min.js" defer></script>
   {{if .Group.ID}}<script src="{{.BasePath}}/static/captcha.js" defer></script><script src="{{.BasePath}}/static/welcome.js" defer></script><script src="{{.BasePath}}/static/message.js" defer></script>{{end}}
@@ -18,11 +18,12 @@
       <span><strong>Macunaíma</strong><small>MODERAÇÃO NO TELEGRAM</small></span>
     </a>
     <nav aria-label="Painel">
-      <a href="{{.BasePath}}/" {{if and (not .Group.ID) (not .BanPage) (not .WarningPage) (not .LogsURL)}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
+      <a href="{{.BasePath}}/" {{if and (not .Group.ID) (not .BanPage) (not .WarningPage) (not .LogsURL) (not .HelpPage)}}aria-current="page"{{end}}><span class="nav-icon grid-icon" aria-hidden="true"></span>Visão geral</a>
       <a href="{{.BasePath}}/#grupos" {{if .Group.ID}}aria-current="location"{{end}}><span class="nav-icon people-icon" aria-hidden="true"></span>Grupos</a>
       <a href="{{.BasePath}}/bans" {{if .BanPage}}aria-current="page"{{end}}><span class="shield-icon" aria-hidden="true"></span>Banimentos</a>
       <a href="{{.BasePath}}/warnings" {{if .WarningPage}}aria-current="page"{{end}}><span class="nav-icon logs-icon" aria-hidden="true"></span>Avisos</a>
       <a href="{{.BasePath}}/logs" {{if and .LogsURL (not .Group.ID)}}aria-current="page"{{end}}><span class="nav-icon logs-icon" aria-hidden="true"></span>Logs globais</a>
+      <a href="{{.BasePath}}/help" {{if .HelpPage}}aria-current="page"{{end}}><span class="nav-icon help-icon" aria-hidden="true">?</span>Ajuda</a>
     </nav>
     {{if .BotName}}<div class="sidebar-bot">
       <span class="status-dot" aria-hidden="true"></span>

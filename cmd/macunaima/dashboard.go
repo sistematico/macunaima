@@ -80,6 +80,7 @@ type dashboardView struct {
 	DefaultChannelID int64
 	SpamReady        bool
 	BanPage          bool
+	HelpPage         bool
 	BanChanged       bool
 	Bans             []dashboardBan
 	BanSync          []dashboardBanSync
@@ -142,6 +143,9 @@ func (d dashboard) handler(username, password string) http.Handler {
 	mux.HandleFunc("POST /groups/{id}/messages", d.sendGroupMessage)
 	mux.HandleFunc("GET /groups/{id}/logs", d.logs)
 	mux.HandleFunc("GET /logs", d.logs)
+	mux.HandleFunc("GET /help", func(w http.ResponseWriter, r *http.Request) {
+		d.render(w, r, "", "help", http.StatusOK, dashboardView{HelpPage: true})
+	})
 	mux.HandleFunc("GET /bans", d.bans)
 	mux.HandleFunc("POST /bans/{group}/{user}", d.changeBan)
 	mux.HandleFunc("GET /warnings", d.warnings)

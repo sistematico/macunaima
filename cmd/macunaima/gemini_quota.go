@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var errGeminiPaused = errors.New("a API Gemini retornou HTTP 429")
 var errGeminiBudgetExhausted = errors.New("orçamento de requisições Gemini esgotado")
 
 type geminiQuota struct {
@@ -106,5 +107,19 @@ func (m moderator) pauseGeminiRequests(parent context.Context, delay time.Durati
 	if err != nil {
 		return errors.New("a API Gemini retornou HTTP 429 e houve falha ao gravar a pausa no PostgreSQL")
 	}
-	return fmt.Errorf("a API Gemini retornou HTTP 429. Chamadas pausadas por %s", delay.Round(time.Second))
+	return fmt.Errorf("%w. Chamadas pausadas por %s", errGeminiPaused, delay.Round(time.Second))
+}
+
+// O banco calcula a virada do dia no mesmo fuso usado pela reserva, inclusive no horário de verão.
+func (m moderator) geminiWait(ctx context.Context) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var seconds float64
+	err := m.store.db.QueryRow(ctx, `
+ WITH quota_day AS (SELECT (now() AT TIME ZONE 'America/Los_Angeles')::date AS today)
+ SELECT extract(epoch FROM greatest(now(),next_request_at,
+ CASE WHEN q.quota_day=today AND requests >= $1
+ THEN (today+1)::timestamp AT TIME ZONE 'America/Los_Angeles' END) - now())::float8
+ FROM macunaima_gemini_quota q,quota_day WHERE singleton`, m.geminiQuota.requestsPerDay).Scan(&seconds)
+	return time.Duration(seconds * float64(time.Second)), err
 }
